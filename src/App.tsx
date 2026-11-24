@@ -1,0 +1,701 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, isTauriEnv } from "./api/tauri";
+import { Sidebar } from "./components/Sidebar";
+import { TitleBar } from "./components/TitleBar";
+import { Dashboard } from "./pages/Dashboard";
+import { Proxies } from "./pages/Proxies";
+import { AppChains } from "./pages/AppChains";
+import { Rules } from "./pages/Rules";
+import { IpPurity } from "./pages/IpPurity";
+import { Profiles } from "./pages/Profiles";
+import { Settings } from "./pages/Settings";
+import type {
+  AppSettings,
+  ClashConnectionsStream,
+  CoreStatus,
+  GoogleNodeProbe,
+  PageId,
+  ProfileItem,
+  ProxiesPayload,
+  ProxyMode,
+  PurityReport,
+  QuickIpInfo,
+  RuleItem,
+  ThemeMode,
+} from "./types";
+
+const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
+  dashboard: { title: "概览仪表", subtitle: "代理运行态、安全隔离与即时出口指标" },
+  proxies: { title: "代理节点", subtitle: "策略分组切换与并发延迟测速" },
+  chains: { title: "应用链路", subtitle: "全画布可视化连线追踪进程到目标节点流向" },
+  rules: { title: "规则分流", subtitle: "查看当前订阅与内核生效的域名/IP 路由规则" },
+  purity: { title: "IP 纯净度", subtitle: "多源风控评分、IP 属性与泄露核验" },
+  profiles: { title: "订阅配置", subtitle: "右键管理、YAML 编辑与安全校验" },
+  settings: { title: "安全设置", subtitle: "DoH 防泄露、TUN 网卡、自启与隐私控制" },
+};
+
+const EMPTY_STREAM: ClashConnectionsStream = {
+  downloadTotal: 0,
+  uploadTotal: 0,
+  connections: [],
+};
+
+export const App: React.FC = () => {
+  const [page, setPage] = useState<PageId>("dashboard");
+  const [status, setStatus] = useState<CoreStatus | null>(null);
+  const [proxies, setProxies] = useState<ProxiesPayload | null>(null);
+  const [profiles, setProfiles] = useState<ProfileItem[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [purityReports, setPurityReports] = useState<PurityReport[]>([]);
+  const [rules, setRules] = useState<RuleItem[]>([]);
+  const [stream, setStream] = useState<ClashConnectionsStream>(EMPTY_STREAM);
+  const [speedHistory, setSpeedHistory] = useState<{ up: number; down: number }[]>([]);
+  const [quickIp, setQuickIp] = useState<QuickIpInfo | null>(null);
+  const [ipLoading, setIpLoading] = useState(false);
+  const [ipError, setIpError] = useState<string | null>(null);
+  const [selectedGroupName, setSelectedGroupName] = useState<string>(() => {
+    try {
+      return localStorage.getItem("sr_selected_group") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [switchingProxy, setSwitchingProxy] = useState(false);
+  const [googleProbes, setGoogleProbes] = useState<Record<string, GoogleNodeProbe>>({});
+  const [probingGoogle, setProbingGoogle] = useState(false);
+  const [chainsPaused, setChainsPaused] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
+  const pausedRef = useRef(chainsPaused);
+  pausedRef.current = chainsPaused;
+  const ipReqSeqRef = useRef(0);
+  const prevActiveProfileIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const curId = status?.activeProfileId ?? null;
+    if (prevActiveProfileIdRef.current !== null && prevActiveProfileIdRef.current !== curId) {
+      setGoogleProbes({});
+    }
+    prevActiveProfileIdRef.current = curId;
+  }, [status?.activeProfileId]);
+
+  const showToast = useCallback((text: string, isError = false) => {
+    setToast({ text, isError });
+    window.setTimeout(() => {
+      setToast((cur) => (cur?.text === text ? null : cur));
+    }, isError ? 6000 : 3500);
+  }, []);
+
+  // Apply theme class
+  useEffect(() => {
+    const mode = settings?.theme ?? "system";
+    const apply = () => {
+      const dark =
+        mode === "dark" ||
+        (mode === "system" &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.classList.toggle("dark", dark);
+    };
+    apply();
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [settings?.theme]);
+
+  const handleProbeQuickIp = useCallback(async () => {
+    if (!isTauriEnv()) return;
+    const seq = ++ipReqSeqRef.current;
+    setIpLoading(true);
+    setIpError(null);
+    try {
+      const info = await api.probeCurrentIp();
+      if (seq === ipReqSeqRef.current) {
+        setQuickIp(info);
+      }
+    } catch (err) {
+      if (seq === ipReqSeqRef.current) {
+        setIpError(String(err));
+      }
+    } finally {
+      if (seq === ipReqSeqRef.current) {
+        setIpLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const [s, profs, setts, hist] = await Promise.all([
+        api.getCoreStatus(),
+        api.getProfiles(),
+        api.getSettings(),
+        api.getPurityHistory(),
+      ]);
+      setStatus(s);
+      setProfiles(profs);
+      setSettings(setts);
+      setPurityReports(hist);
+      api.getRules().then(setRules).catch(() => {});
+      if (s.running) {
+        try {
+          const p = await api.getProxies();
+          setProxies(p);
+        } catch {
+          // core might still be booting
+        }
+      } else {
+        setProxies(null);
+      }
+      void handleProbeQuickIp();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }, [handleProbeQuickIp, showToast]);
+
+  useEffect(() => {
+    refreshAll();
+    if (!isTauriEnv()) return;
+
+    const syncStatus = async () => {
+      if (document.hidden) return;
+      try {
+        const s = await api.getCoreStatus();
+        setStatus(s);
+      } catch {
+        // ignore transient errors
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        syncStatus();
+      }
+    };
+
+    const timer = window.setInterval(syncStatus, 3000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [refreshAll]);
+
+  // Connect to mihomo local WebSocket /connections when running
+  useEffect(() => {
+    if (!status?.running || !status.controllerAddr || !status.controllerSecret) {
+      setStream(EMPTY_STREAM);
+      prevTotalsRef.current = null;
+      return;
+    }
+
+    const wsUrl = `ws://${status.controllerAddr}/connections?token=${encodeURIComponent(
+      status.controllerSecret
+    )}`;
+    const ws = new WebSocket(wsUrl);
+
+    ws.onmessage = (evt) => {
+      if (document.hidden) return;
+      try {
+        const data = JSON.parse(evt.data) as ClashConnectionsStream;
+        const now = Date.now();
+        const prev = prevTotalsRef.current;
+        if (prev) {
+          const dt = Math.max(0.2, (now - prev.ts) / 1000);
+          const up = Math.max(0, (data.uploadTotal - prev.up) / dt);
+          const down = Math.max(0, (data.downloadTotal - prev.down) / dt);
+          setSpeedHistory((h) => [...h.slice(-29), { up, down }]);
+        }
+        prevTotalsRef.current = {
+          up: data.uploadTotal,
+          down: data.downloadTotal,
+          ts: now,
+        };
+        if (!pausedRef.current) {
+          setStream({
+            downloadTotal: data.downloadTotal ?? 0,
+            uploadTotal: data.uploadTotal ?? 0,
+            connections: data.connections ?? [],
+            memory: data.memory,
+          });
+        }
+      } catch {
+        // ignore parse error
+      }
+    };
+
+    return () => {
+      ws.close();
+    };
+  }, [status?.running, status?.controllerAddr, status?.controllerSecret]);
+
+  const prevRunningRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!isTauriEnv() || !status) return;
+    const curRunning = status.running;
+    const prevRunning = prevRunningRef.current;
+    prevRunningRef.current = curRunning;
+
+    if (prevRunning === null) return;
+    if (!prevRunning && curRunning) {
+      api.getProxies().then(setProxies).catch(() => {});
+      api.getRules().then(setRules).catch(() => {});
+      window.setTimeout(() => {
+        void handleProbeQuickIp();
+      }, 350);
+    } else if (prevRunning && !curRunning) {
+      setProxies(null);
+      setSpeedHistory([]);
+      setGoogleProbes({});
+      void handleProbeQuickIp();
+    }
+  }, [status?.running, handleProbeQuickIp]);
+
+  const runActionBool = async (
+    key: string,
+    fn: () => Promise<void>,
+    okMsg?: string
+  ): Promise<boolean> => {
+    if (!isTauriEnv()) {
+      showToast("当前处于浏览器预览模式，请在桌面端运行", true);
+      return false;
+    }
+    setBusyAction(key);
+    try {
+      await fn();
+      if (okMsg) showToast(okMsg);
+      return true;
+    } catch (err) {
+      showToast(String(err), true);
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const runAction = async (
+    key: string,
+    fn: () => Promise<void>,
+    okMsg?: string
+  ): Promise<void> => {
+    await runActionBool(key, fn, okMsg);
+  };
+
+  const handleStartStopCore = () =>
+    runAction("core", async () => {
+      const next = status?.running ? await api.stopCore() : await api.startCore();
+      setStatus(next);
+      if (next.running) {
+        const [p, r] = await Promise.all([api.getProxies(), api.getRules()]);
+        setProxies(p);
+        setRules(r);
+        window.setTimeout(() => {
+          void handleProbeQuickIp();
+        }, 350);
+      } else {
+        setProxies(null);
+        setSpeedHistory([]);
+        setGoogleProbes({});
+        void handleProbeQuickIp();
+      }
+    }, status?.running ? "内核已停止" : "内核已安全启动");
+
+  const handleDownloadCore = () =>
+    runAction("downloadCore", async () => {
+      const ver = await api.downloadCore();
+      await refreshAll();
+      showToast(`内核已更新并就绪：${ver}`);
+    });
+
+  const handleToggleSysProxy = (enable: boolean) =>
+    runAction("sysproxy", async () => {
+      const next = await api.toggleSystemProxy(enable);
+      setStatus(next);
+    }, enable ? "系统代理已接管" : "系统代理已安全还原");
+
+  const handleToggleTun = (enable: boolean) =>
+    runAction("tun", async () => {
+      const next = await api.toggleTunMode(enable);
+      setStatus(next);
+      if (next.running) {
+        try {
+          setProxies(await api.getProxies());
+        } catch {
+          // ignore
+        }
+      }
+      window.setTimeout(() => {
+        void handleProbeQuickIp();
+      }, 350);
+    }, enable ? "TUN 虚拟网卡已启用" : "TUN 虚拟网卡已关闭");
+
+  const handleRelaunchAdmin = () =>
+    runAction("relaunch", async () => {
+      await api.relaunchAsAdmin();
+    });
+
+  const handleChangeMode = (mode: ProxyMode) =>
+    runAction("mode", async () => {
+      const next = await api.setProxyMode(mode);
+      setStatus(next);
+      window.setTimeout(() => {
+        void handleProbeQuickIp();
+      }, 350);
+    });
+
+  const handlePurityCheck = (compareDirect = true) =>
+    runAction("purity", async () => {
+      const report = await api.runPurityCheck(compareDirect);
+      setPurityReports((prev) => [report, ...prev]);
+      const okLatency = report.sources.find((s) => s.status === "ok")?.latencyMs ?? 0;
+      setIpError(null);
+      setQuickIp({
+        ip: report.exitIp,
+        country: report.country,
+        city: report.city,
+        asn: report.asn,
+        isp: report.isp,
+        latencyMs: okLatency,
+        checkedAt: report.checkedAt,
+        viaProxy: Boolean(status?.running),
+      });
+      showToast(`检测完成：出口 ${report.exitIp} · 纯净度 ${report.score} 分`);
+    });
+
+  const handleChangeSelectedGroup = useCallback((name: string) => {
+    setSelectedGroupName(name);
+    try {
+      localStorage.setItem("sr_selected_group", name);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleSelectNode = async (group: string, node: string) => {
+    setSwitchingProxy(true);
+    try {
+      await api.selectProxy(group, node);
+      handleChangeSelectedGroup(group);
+      setProxies(await api.getProxies());
+      showToast(`已切换 ${group} → ${node}（旧连接已断开）`);
+      window.setTimeout(() => {
+        void handleProbeQuickIp().finally(() => setSwitchingProxy(false));
+      }, 450);
+    } catch (err) {
+      setSwitchingProxy(false);
+      showToast(String(err), true);
+    }
+  };
+
+  const handleTestNode = async (node: string) => {
+    try {
+      await api.testProxyDelay(node);
+      setProxies(await api.getProxies());
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleProbeGoogleNodes = useCallback(
+    async (nodes: string[]) => {
+      if (!isTauriEnv() || nodes.length === 0) return;
+      setProbingGoogle(true);
+      try {
+        const res = await api.probeGoogleFriendlyNodes(nodes);
+        setGoogleProbes((prev) => {
+          const next = { ...prev };
+          for (const item of res) {
+            next[item.nodeName] = item;
+          }
+          return next;
+        });
+        try {
+          setProxies(await api.getProxies());
+        } catch {
+          // ignore transient proxy refresh error
+        }
+        const bothOkCount = res.filter((x) => x.googleOk && x.geminiOk).length;
+        showToast(
+          `Google 实测完成：${bothOkCount}/${res.length} 个节点通过 Google 204 与 Gemini 连通检测`
+        );
+      } catch (err) {
+        showToast(String(err), true);
+      } finally {
+        setProbingGoogle(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleChangeTheme = async (theme: ThemeMode) => {
+    if (!settings || settings.theme === theme) return;
+    const next: AppSettings = { ...settings, theme };
+    setSettings(next);
+    if (!isTauriEnv()) return;
+    try {
+      await api.saveSettings(next);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  useEffect(() => {
+    if (page === "rules" && isTauriEnv()) {
+      api.getRules().then(setRules).catch(() => {});
+    }
+  }, [page]);
+
+  const meta = PAGE_TITLES[page];
+  const activeProfile = profiles.find((p) => p.id === status?.activeProfileId) ?? null;
+
+  const handleRefreshProfile = (id: string) =>
+    runAction(
+      "profile",
+      async () => {
+        await api.refreshProfile(id);
+        await refreshAll();
+      },
+      "订阅已更新"
+    );
+
+  return (
+    <div
+      className="h-screen w-screen flex overflow-hidden"
+      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+    >
+      <Sidebar
+        activePage={page}
+        onSelect={setPage}
+        status={status}
+        activeConnCount={stream.connections.length}
+        memoryBytes={stream.memory}
+        activeProfile={activeProfile}
+        refreshingProfile={busyAction === "profile"}
+        onRefreshProfile={handleRefreshProfile}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col h-full">
+        <TitleBar
+          title={meta.title}
+          subtitle={meta.subtitle}
+          status={status}
+          latestPurity={purityReports[0] ?? null}
+          checkingPurity={busyAction === "purity"}
+          onOpenPurity={() => setPage("purity")}
+          onQuickPurityCheck={() => handlePurityCheck(true)}
+        />
+
+        <main className="flex-1 min-h-0 relative overflow-hidden">
+          {page === "dashboard" && (
+            <Dashboard
+              status={status}
+              stream={stream}
+              speedHistory={speedHistory}
+              latestPurity={purityReports[0] ?? null}
+              proxies={proxies}
+              selectedGroupName={selectedGroupName}
+              switchingProxy={switchingProxy}
+              ruleCount={rules.length}
+              quickIp={quickIp}
+              ipLoading={ipLoading}
+              ipError={ipError}
+              busyAction={busyAction}
+              onStartStopCore={handleStartStopCore}
+              onDownloadCore={handleDownloadCore}
+              onToggleSysProxy={handleToggleSysProxy}
+              onToggleTun={handleToggleTun}
+              onRelaunchAdmin={handleRelaunchAdmin}
+              onChangeMode={handleChangeMode}
+              onNavigate={setPage}
+              onSelectGroup={handleChangeSelectedGroup}
+              onSelectNode={handleSelectNode}
+              onTestNode={handleTestNode}
+              onRefreshIp={handleProbeQuickIp}
+            />
+          )}
+
+          {page === "proxies" && (
+            <Proxies
+              proxies={proxies}
+              coreRunning={Boolean(status?.running)}
+              selectedGroupName={selectedGroupName}
+              quickIp={quickIp}
+              ipLoading={ipLoading}
+              switchingProxy={switchingProxy}
+              purityReports={purityReports}
+              googleProbes={googleProbes}
+              probingGoogle={probingGoogle}
+              onSelectGroup={handleChangeSelectedGroup}
+              onRefresh={() =>
+                runAction("refreshProxies", async () => {
+                  setProxies(await api.getProxies());
+                })
+              }
+              onSelectNode={handleSelectNode}
+              onTestGroup={async (group) => {
+                await api.testGroupDelays(group);
+                setProxies(await api.getProxies());
+              }}
+              onTestNode={handleTestNode}
+              onProbeGoogleNodes={handleProbeGoogleNodes}
+              onRefreshIp={handleProbeQuickIp}
+            />
+          )}
+
+          {page === "chains" && (
+            <AppChains
+              coreRunning={Boolean(status?.running)}
+              stream={stream}
+              paused={chainsPaused}
+              onTogglePause={() => setChainsPaused((p) => !p)}
+              onCloseConnection={async (id) => {
+                await api.closeConnection(id);
+              }}
+              onCloseProcess={async (proc) => {
+                const count = await api.closeProcessConnections(proc);
+                showToast(`已断开 ${proc} 的 ${count} 条连接`);
+              }}
+              onCloseAll={async () => {
+                await api.closeAllConnections();
+                showToast("已断开全部活跃连接");
+              }}
+            />
+          )}
+
+          {page === "rules" && (
+            <Rules
+              rules={rules}
+              coreRunning={Boolean(status?.running)}
+              activeProfileName={status?.activeProfileName ?? null}
+              busy={busyAction === "rules"}
+              onRefresh={() =>
+                runAction("rules", async () => {
+                  setRules(await api.getRules());
+                })
+              }
+            />
+          )}
+
+          {page === "purity" && (
+            <IpPurity
+              reports={purityReports}
+              busy={busyAction === "purity"}
+              onRunCheck={handlePurityCheck}
+            />
+          )}
+
+          {page === "profiles" && (
+            <Profiles
+              profiles={profiles}
+              status={status}
+              busy={busyAction !== null}
+              onImportRemote={(name, url, intervalHours) =>
+                runActionBool("profile", async () => {
+                  await api.importRemoteProfile(name, url, intervalHours);
+                  await refreshAll();
+                }, "远程订阅已校验并导入")
+              }
+              onImportLocal={(name, yamlContent) =>
+                runActionBool("profile", async () => {
+                  await api.importLocalProfile(name, yamlContent);
+                  await refreshAll();
+                }, "本地配置已校验并导入")
+              }
+              onCreateSample={() =>
+                runAction("profile", async () => {
+                  await api.createSampleProfile();
+                  await refreshAll();
+                }, "已生成安全直连示例配置")
+              }
+              onRefresh={(id) =>
+                runAction("profile", async () => {
+                  await api.refreshProfile(id);
+                  await refreshAll();
+                }, "订阅已更新")
+              }
+              onSetInterval={(id, intervalHours) =>
+                runActionBool("profile", async () => {
+                  await api.setProfileUpdateInterval(id, intervalHours);
+                  await refreshAll();
+                }, intervalHours > 0 ? `已设为每 ${intervalHours} 小时自动更新` : "已关闭自动更新")
+              }
+              onActivate={(id) =>
+                runAction("profile", async () => {
+                  const s = await api.activateProfile(id);
+                  setStatus(s);
+                  await refreshAll();
+                }, "配置已激活")
+              }
+              onDelete={(id) =>
+                runAction("profile", async () => {
+                  await api.deleteProfile(id);
+                  await refreshAll();
+                }, "配置已删除")
+              }
+              onReadContent={(id) => api.getProfileContent(id)}
+              onSaveContent={(id, yamlContent) =>
+                runActionBool("profile", async () => {
+                  await api.saveProfileContent(id, yamlContent);
+                  await refreshAll();
+                }, "配置已保存并校验通过")
+              }
+              onRename={(id, newName) =>
+                runActionBool("profile", async () => {
+                  await api.renameProfile(id, newName);
+                  await refreshAll();
+                }, "配置已重命名")
+              }
+              onOpenFolder={(id) =>
+                runAction("profileFolder", async () => {
+                  await api.openProfileInFolder(id);
+                })
+              }
+              onNotify={showToast}
+            />
+          )}
+
+          {page === "settings" && (
+            <Settings
+              settings={settings}
+              status={status}
+              busy={busyAction !== null}
+              onSave={(next) =>
+                runAction("settings", async () => {
+                  const saved = await api.saveSettings(next);
+                  setSettings(saved);
+                  await refreshAll();
+                }, "设置已保存")
+              }
+              onChangeTheme={handleChangeTheme}
+              onDownloadCore={handleDownloadCore}
+              onClearPrivacy={() =>
+                runAction("privacy", async () => {
+                  await api.clearLocalPrivacyData();
+                  setPurityReports([]);
+                }, "已清理本地历史与痕迹")
+              }
+              onRelaunchAdmin={handleRelaunchAdmin}
+            />
+          )}
+
+          {toast && (
+            <div
+              className="fixed bottom-5 right-5 px-4 py-2.5 rounded-xl shadow-lg text-[12px] font-medium border backdrop-blur-md z-50"
+              style={{
+                backgroundColor: toast.isError ? "rgba(255, 59, 48, 0.92)" : "var(--bg-card)",
+                color: toast.isError ? "#ffffff" : "var(--text-primary)",
+                borderColor: "var(--border-strong)",
+              }}
+            >
+              {toast.text}
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};
+
+export default App;

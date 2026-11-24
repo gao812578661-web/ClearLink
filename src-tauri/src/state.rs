@@ -1,0 +1,44 @@
+use std::sync::atomic::AtomicBool;
+use tokio::process::Child;
+use tokio::sync::{Mutex, Notify};
+
+use crate::core::config::{load_meta, load_purity_history, load_settings};
+use crate::models::{AppSettings, PersistedMeta, PurityReport};
+
+pub struct RuntimeInner {
+    pub child: Option<Child>,
+    pub controller_addr: Option<String>,
+    pub controller_secret: Option<String>,
+    pub core_version: Option<String>,
+    pub last_error: Option<String>,
+    pub auto_launch_mode: String,
+    pub settings: AppSettings,
+    pub meta: PersistedMeta,
+    pub purity_history: Vec<PurityReport>,
+}
+
+pub struct AppState {
+    pub inner: Mutex<RuntimeInner>,
+    pub exiting: AtomicBool,
+    pub schedule_notify: Notify,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(RuntimeInner {
+                child: None,
+                controller_addr: None,
+                controller_secret: None,
+                core_version: None,
+                last_error: None,
+                auto_launch_mode: "pending".to_string(),
+                settings: load_settings(),
+                meta: load_meta(),
+                purity_history: load_purity_history(),
+            }),
+            exiting: AtomicBool::new(false),
+            schedule_notify: Notify::new(),
+        }
+    }
+}

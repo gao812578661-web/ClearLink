@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build outputs & release packages
+dist/
+dist-release/
+src-tauri/target/
+
+# Binaries & archives
+*.exe
+*.zip
+*.tar.gz
+*.tmp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

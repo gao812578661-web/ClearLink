@@ -1,0 +1,1024 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, State};
+
+use crate::core::{
+    clash_api,
+    config::{
+        clear_purity_history, load_sysproxy_backup, runtime_config_path, save_meta,
+        save_purity_history, save_settings as persist_settings,
+    },
+    mihomo, profile, purity, sysproxy, system,
+};
+use crate::models::{
+    AppSettings, CoreStatus, GoogleNodeProbe, ProfileItem, ProxiesPayload, ProxyMode,
+    PurityReport, QuickIpInfo, RuleItem,
+};
+use crate::state::AppState;
+
+fn refresh_child_alive(inner: &mut crate::state::RuntimeInner) {
+    if let Some(ref mut child) = inner.child {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                inner.child = None;
+                inner.controller_addr = None;
+                inner.controller_secret = None;
+                inner.core_version = None;
+                inner.last_error = Some(format!("mihomo 内核意外退出 ({status})"));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                inner.last_error = Some(format!("检测内核状态失败: {e}"));
+            }
+        }
+    }
+}
+
+pub fn build_status_from_inner(inner: &mut crate::state::RuntimeInner) -> CoreStatus {
+    refresh_child_alive(inner);
+    let core_installed = mihomo::resolve_core_path(&inner.settings).is_some();
+    let running = inner.child.is_some();
+    let active_profile_name = inner
+        .meta
+        .active_profile_id
+        .as_ref()
+        .and_then(|id| inner.meta.profiles.iter().find(|p| &p.id == id))
+        .map(|p| p.name.clone());
+
+    let sys_proxy_enabled = sysproxy::is_system_proxy_enabled(inner.settings.mixed_port);
+    let backup = load_sysproxy_backup();
+    let is_admin = system::is_elevated();
+    let tun_enabled = running && inner.settings.enable_tun && is_admin;
+
+    CoreStatus {
+        running,
+        core_installed,
+        core_version: inner.core_version.clone(),
+        controller_addr: inner.controller_addr.clone(),
+        controller_secret: inner.controller_secret.clone(),
+        mixed_port: inner.settings.mixed_port,
+        sys_proxy_enabled,
+        sys_proxy_backup_active: backup.active,
+        tun_enabled,
+        is_admin,
+        auto_launch_mode: inner.auto_launch_mode.clone(),
+        mode: inner.meta.mode.clone(),
+        active_profile_id: inner.meta.active_profile_id.clone(),
+        active_profile_name,
+        doh_enabled: inner.settings.enable_doh_fakeip,
+        last_error: inner.last_error.clone(),
+    }
+}
+
+pub async fn stop_core_internal(state: &AppState) -> CoreStatus {
+    let child_to_kill = {
+        let mut guard = state.inner.lock().await;
+        guard.controller_addr = None;
+        guard.controller_secret = None;
+        guard.core_version = None;
+        guard.child.take()
+    };
+
+    if let Some(mut child) = child_to_kill {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+
+    let mut guard = state.inner.lock().await;
+    build_status_from_inner(&mut guard)
+}
+
+pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String> {
+    // Ensure old process is stopped first
+    let _ = stop_core_internal(state).await;
+
+    let (settings, mode, active_id) = {
+        let mut guard = state.inner.lock().await;
+        guard.last_error = None;
+        (
+            guard.settings.clone(),
+            guard.meta.mode.clone(),
+            guard.meta.active_profile_id.clone(),
+        )
+    };
+
+    let core_path = mihomo::resolve_core_path(&settings)
+        .ok_or_else(|| "未检测到 mihomo 内核，请先点击「一键安装内核」或在设置中指定路径".to_string())?;
+
+    let profile_id = active_id
+        .ok_or_else(|| "尚未激活任何订阅配置，请先在「订阅配置」导入或激活配置".to_string())?;
+    let profile_yaml = profile::read_profile_content(&profile_id)?;
+
+    let port = mihomo::pick_free_controller_port();
+    let addr = format!("127.0.0.1:{port}");
+    let secret = mihomo::generate_random_secret();
+    let is_admin = system::is_elevated();
+    let tun_active = settings.enable_tun && is_admin;
+    let runtime_yaml =
+        mihomo::build_runtime_yaml(&profile_yaml, &settings, &mode, &addr, &secret, tun_active)?;
+
+    let mut child = mihomo::spawn_mihomo(&core_path, &runtime_yaml).await?;
+
+    match mihomo::wait_controller_ready(&addr, &secret).await {
+        Ok(ver) => {
+            let mut guard = state.inner.lock().await;
+            guard.child = Some(child);
+            guard.controller_addr = Some(addr);
+            guard.controller_secret = Some(secret);
+            guard.core_version = ver;
+            guard.last_error = if settings.enable_tun && !is_admin {
+                Some("已以普通权限启动；TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string())
+            } else {
+                None
+            };
+            Ok(build_status_from_inner(&mut guard))
+        }
+        Err(err) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let mut guard = state.inner.lock().await;
+            guard.last_error = Some(err.clone());
+            Err(err)
+        }
+    }
+}
+
+async fn get_controller_creds(state: &AppState) -> Result<(String, String), String> {
+    let mut guard = state.inner.lock().await;
+    refresh_child_alive(&mut guard);
+    match (&guard.controller_addr, &guard.controller_secret) {
+        (Some(a), Some(s)) if guard.child.is_some() => Ok((a.clone(), s.clone())),
+        _ => Err("代理内核未在运行".to_string()),
+    }
+}
+
+pub async fn reload_core_config_internal(state: &AppState) -> Result<CoreStatus, String> {
+    let (settings, mode, active_id, creds) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let c = match (&guard.controller_addr, &guard.controller_secret) {
+            (Some(a), Some(s)) if guard.child.is_some() => Some((a.clone(), s.clone())),
+            _ => None,
+        };
+        (
+            guard.settings.clone(),
+            guard.meta.mode.clone(),
+            guard.meta.active_profile_id.clone(),
+            c,
+        )
+    };
+
+    let Some((addr, secret)) = creds else {
+        let mut guard = state.inner.lock().await;
+        return Ok(build_status_from_inner(&mut guard));
+    };
+
+    let profile_id = active_id
+        .ok_or_else(|| "尚未激活任何订阅配置，请先在「订阅配置」导入或激活配置".to_string())?;
+    let profile_yaml = profile::read_profile_content(&profile_id)?;
+
+    let is_admin = system::is_elevated();
+    let tun_active = settings.enable_tun && is_admin;
+    let runtime_yaml =
+        mihomo::build_runtime_yaml(&profile_yaml, &settings, &mode, &addr, &secret, tun_active)?;
+
+    let runtime_path = runtime_config_path();
+    crate::core::config::atomic_write_bytes(&runtime_path, runtime_yaml.as_bytes())?;
+    clash_api::reload_config(&addr, &secret, &runtime_path.to_string_lossy()).await?;
+
+    if settings.auto_close_connection {
+        let _ = clash_api::close_all_connections(&addr, &secret).await;
+    }
+
+    let mut guard = state.inner.lock().await;
+    guard.last_error = if settings.enable_tun && !is_admin {
+        Some("已以普通权限启动；TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string())
+    } else {
+        None
+    };
+    Ok(build_status_from_inner(&mut guard))
+}
+
+#[tauri::command]
+pub async fn get_core_status(state: State<'_, AppState>) -> Result<CoreStatus, String> {
+    let mut guard = state.inner.lock().await;
+    Ok(build_status_from_inner(&mut guard))
+}
+
+#[tauri::command]
+pub async fn start_core(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CoreStatus, String> {
+    let res = start_core_internal(&state).await?;
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn stop_core(app: AppHandle, state: State<'_, AppState>) -> Result<CoreStatus, String> {
+    let res = stop_core_internal(&state).await;
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn restart_core(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CoreStatus, String> {
+    let res = start_core_internal(&state).await?;
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let (was_running, mixed_port) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        (guard.child.is_some(), guard.settings.mixed_port)
+    };
+
+    let (tag, exe_bytes) =
+        mihomo::fetch_official_core_bytes(if was_running { Some(mixed_port) } else { None })
+            .await?;
+
+    if was_running {
+        let _ = stop_core_internal(&state).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+
+    if let Err(err) = mihomo::install_core_bytes(&exe_bytes).await {
+        if was_running {
+            let _ = start_core_internal(&state).await;
+            crate::sync_tray_menu(&app, &state).await;
+        }
+        return Err(err);
+    }
+
+    if was_running {
+        if let Err(err) = start_core_internal(&state).await {
+            crate::sync_tray_menu(&app, &state).await;
+            return Err(format!("内核已更新至 {tag}，但重新启动失败: {err}"));
+        }
+    } else {
+        let mut guard = state.inner.lock().await;
+        guard.last_error = None;
+    }
+
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(tag)
+}
+
+#[tauri::command]
+pub async fn toggle_system_proxy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enable: bool,
+) -> Result<CoreStatus, String> {
+    let mixed_port = {
+        let guard = state.inner.lock().await;
+        guard.settings.mixed_port
+    };
+
+    if enable {
+        sysproxy::enable_system_proxy(mixed_port)?;
+    } else {
+        sysproxy::restore_system_proxy()?;
+    }
+
+    let status = {
+        let mut guard = state.inner.lock().await;
+        build_status_from_inner(&mut guard)
+    };
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn set_proxy_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: ProxyMode,
+) -> Result<CoreStatus, String> {
+    let creds = {
+        let mut guard = state.inner.lock().await;
+        guard.meta.mode = mode.clone();
+        save_meta(&guard.meta)?;
+        refresh_child_alive(&mut guard);
+        match (&guard.controller_addr, &guard.controller_secret) {
+            (Some(a), Some(s)) if guard.child.is_some() => Some((a.clone(), s.clone())),
+            _ => None,
+        }
+    };
+
+    if let Some((addr, secret)) = creds {
+        clash_api::set_mode(&addr, &secret, &mode).await?;
+    }
+
+    let status = {
+        let mut guard = state.inner.lock().await;
+        build_status_from_inner(&mut guard)
+    };
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn get_proxies(state: State<'_, AppState>) -> Result<ProxiesPayload, String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::get_proxies(&addr, &secret).await
+}
+
+pub async fn toggle_tun_mode_internal(state: &AppState, enable: bool) -> Result<CoreStatus, String> {
+    if enable && !system::is_elevated() {
+        return Err("开启 TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string());
+    }
+
+    let (was_running, auto_launch_on, silent_start) = {
+        let mut guard = state.inner.lock().await;
+        guard.settings.enable_tun = enable;
+        persist_settings(&guard.settings)?;
+        refresh_child_alive(&mut guard);
+        (
+            guard.child.is_some(),
+            guard.settings.auto_launch,
+            guard.settings.silent_start,
+        )
+    };
+
+    if auto_launch_on {
+        if let Ok(mode) = system::set_auto_launch(true, silent_start, enable) {
+            let mut guard = state.inner.lock().await;
+            guard.auto_launch_mode = mode;
+        }
+    }
+
+    if was_running {
+        start_core_internal(state).await
+    } else {
+        let mut guard = state.inner.lock().await;
+        Ok(build_status_from_inner(&mut guard))
+    }
+}
+
+#[tauri::command]
+pub async fn toggle_tun_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enable: bool,
+) -> Result<CoreStatus, String> {
+    let status = toggle_tun_mode_internal(&state, enable).await?;
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn relaunch_as_admin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.exiting.store(true, Ordering::SeqCst);
+    let _ = stop_core_internal(&state).await;
+    {
+        let guard = state.inner.lock().await;
+        if guard.settings.auto_restore_sysproxy {
+            let _ = sysproxy::restore_system_proxy_if_owned(guard.settings.mixed_port);
+        }
+    }
+    system::release_single_instance();
+    if let Err(err) = system::relaunch_as_admin() {
+        let _ = system::acquire_single_instance();
+        state.exiting.store(false, Ordering::SeqCst);
+        return Err(err);
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn select_proxy(
+    state: State<'_, AppState>,
+    group: String,
+    node: String,
+) -> Result<(), String> {
+    let ((addr, secret), auto_close) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let creds = match (&guard.controller_addr, &guard.controller_secret) {
+            (Some(a), Some(s)) if guard.child.is_some() => (a.clone(), s.clone()),
+            _ => return Err("代理内核未在运行".to_string()),
+        };
+        (creds, guard.settings.auto_close_connection)
+    };
+    clash_api::select_proxy(&addr, &secret, &group, &node).await?;
+    if auto_close {
+        let _ = clash_api::close_all_connections(&addr, &secret).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn test_proxy_delay(
+    state: State<'_, AppState>,
+    node: String,
+    timeout_ms: Option<u64>,
+) -> Result<u64, String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::test_proxy_delay(&addr, &secret, &node, timeout_ms.unwrap_or(4500)).await
+}
+
+#[tauri::command]
+pub async fn test_group_delays(
+    state: State<'_, AppState>,
+    group: String,
+    timeout_ms: Option<u64>,
+) -> Result<HashMap<String, u64>, String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::test_group_delays(&addr, &secret, &group, timeout_ms.unwrap_or(4500)).await
+}
+
+#[tauri::command]
+pub async fn probe_google_friendly_nodes(
+    state: State<'_, AppState>,
+    nodes: Vec<String>,
+    timeout_ms: Option<u64>,
+) -> Result<Vec<GoogleNodeProbe>, String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::probe_google_nodes(&addr, &secret, nodes, timeout_ms.unwrap_or(4500)).await
+}
+
+#[tauri::command]
+pub async fn close_connection(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::close_connection(&addr, &secret, &id).await
+}
+
+#[tauri::command]
+pub async fn close_process_connections(
+    state: State<'_, AppState>,
+    process_name: String,
+) -> Result<usize, String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::close_process_connections(&addr, &secret, &process_name).await
+}
+
+#[tauri::command]
+pub async fn close_all_connections(state: State<'_, AppState>) -> Result<(), String> {
+    let (addr, secret) = get_controller_creds(&state).await?;
+    clash_api::close_all_connections(&addr, &secret).await
+}
+
+#[tauri::command]
+pub async fn get_profiles(state: State<'_, AppState>) -> Result<Vec<ProfileItem>, String> {
+    let guard = state.inner.lock().await;
+    Ok(guard.meta.profiles.clone())
+}
+
+#[tauri::command]
+pub async fn import_remote_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+    update_interval_hours: Option<u32>,
+) -> Result<ProfileItem, String> {
+    let (yaml_content, sub_info) = profile::fetch_remote_yaml(&url).await?;
+    let mut item = profile::save_new_profile(name, "remote", Some(url), &yaml_content, sub_info)?;
+    item.update_interval_hours = update_interval_hours.unwrap_or(0);
+
+    let mut guard = state.inner.lock().await;
+    guard.meta.profiles.insert(0, item.clone());
+    if guard.meta.active_profile_id.is_none() {
+        guard.meta.active_profile_id = Some(item.id.clone());
+    }
+    save_meta(&guard.meta)?;
+    drop(guard);
+    state.schedule_notify.notify_one();
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn import_local_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    yaml_content: String,
+) -> Result<ProfileItem, String> {
+    let item = profile::save_new_profile(name, "local", None, &yaml_content, None)?;
+    let mut guard = state.inner.lock().await;
+    guard.meta.profiles.insert(0, item.clone());
+    if guard.meta.active_profile_id.is_none() {
+        guard.meta.active_profile_id = Some(item.id.clone());
+    }
+    save_meta(&guard.meta)?;
+    drop(guard);
+    state.schedule_notify.notify_one();
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(item)
+}
+
+#[tauri::command]
+pub async fn create_sample_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ProfileItem, String> {
+    let item = profile::save_new_profile(
+        "安全直连示例".to_string(),
+        "local",
+        None,
+        profile::sample_direct_yaml(),
+        None,
+    )?;
+    let mut guard = state.inner.lock().await;
+    guard.meta.profiles.insert(0, item.clone());
+    if guard.meta.active_profile_id.is_none() {
+        guard.meta.active_profile_id = Some(item.id.clone());
+    }
+    save_meta(&guard.meta)?;
+    drop(guard);
+    state.schedule_notify.notify_one();
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(item)
+}
+
+pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<ProfileItem, String> {
+    let url = {
+        let guard = state.inner.lock().await;
+        guard
+            .meta
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.url.clone())
+            .ok_or_else(|| "未找到该远程订阅链接".to_string())?
+    };
+
+    let fetch_res = profile::fetch_remote_yaml(&url).await;
+    let (updated_item, should_restart) = {
+        let mut guard = state.inner.lock().await;
+        let is_active = guard.meta.active_profile_id.as_deref() == Some(id);
+        let running = guard.child.is_some();
+
+        let item = guard
+            .meta
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置已被删除".to_string())?;
+
+        match fetch_res {
+            Ok((content, sub_info)) => {
+                if let Err(e) = profile::update_existing_profile_file(item, &content, sub_info) {
+                    item.last_error = Some(e.clone());
+                    let _ = save_meta(&guard.meta);
+                    return Err(e);
+                }
+            }
+            Err(e) => {
+                item.last_error = Some(e.clone());
+                let _ = save_meta(&guard.meta);
+                return Err(e);
+            }
+        }
+        let cloned = item.clone();
+        save_meta(&guard.meta)?;
+        (cloned, is_active && running)
+    };
+
+    if should_restart {
+        reload_core_config_internal(state).await?;
+    }
+
+    Ok(updated_item)
+}
+
+#[tauri::command]
+pub async fn refresh_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ProfileItem, String> {
+    let res = refresh_profile_internal(&state, &id).await?;
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn set_profile_update_interval(
+    state: State<'_, AppState>,
+    id: String,
+    interval_hours: u32,
+) -> Result<ProfileItem, String> {
+    let mut guard = state.inner.lock().await;
+    let item = guard
+        .meta
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "配置不存在".to_string())?;
+    item.update_interval_hours = interval_hours;
+    let cloned = item.clone();
+    save_meta(&guard.meta)?;
+    drop(guard);
+    state.schedule_notify.notify_one();
+    Ok(cloned)
+}
+
+#[tauri::command]
+pub async fn activate_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CoreStatus, String> {
+    let should_reload = {
+        let mut guard = state.inner.lock().await;
+        if !guard.meta.profiles.iter().any(|p| p.id == id) {
+            return Err("配置不存在".to_string());
+        }
+        guard.meta.active_profile_id = Some(id);
+        save_meta(&guard.meta)?;
+        refresh_child_alive(&mut guard);
+        guard.child.is_some()
+    };
+
+    let status = if should_reload {
+        reload_core_config_internal(&state).await?
+    } else {
+        let mut guard = state.inner.lock().await;
+        build_status_from_inner(&mut guard)
+    };
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn delete_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let (was_active, was_running, has_remaining) = {
+        let mut guard = state.inner.lock().await;
+        let is_active = guard.meta.active_profile_id.as_deref() == Some(id.as_str());
+        guard.meta.profiles.retain(|p| p.id != id);
+        if is_active {
+            guard.meta.active_profile_id = guard.meta.profiles.first().map(|p| p.id.clone());
+        }
+        save_meta(&guard.meta)?;
+        refresh_child_alive(&mut guard);
+        (
+            is_active,
+            guard.child.is_some(),
+            guard.meta.active_profile_id.is_some(),
+        )
+    };
+    profile::delete_profile_file(&id);
+
+    if was_active && was_running {
+        if has_remaining {
+            if let Err(err) = reload_core_config_internal(&state).await {
+                state.schedule_notify.notify_one();
+                crate::sync_tray_menu(&app, &state).await;
+                return Err(err);
+            }
+        } else {
+            let _ = stop_core_internal(&state).await;
+        }
+    }
+
+    state.schedule_notify.notify_one();
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let guard = state.inner.lock().await;
+    Ok(guard.settings.clone())
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    if settings.mixed_port < 1024 {
+        return Err("本地混合代理端口必须在 1024 ~ 65535 之间".to_string());
+    }
+
+    let (old_auto_launch, old_silent, old_tun, cur_mode) = {
+        let guard = state.inner.lock().await;
+        (
+            guard.settings.auto_launch,
+            guard.settings.silent_start,
+            guard.settings.enable_tun,
+            guard.auto_launch_mode.clone(),
+        )
+    };
+
+    let autostart_fields_changed = old_auto_launch != settings.auto_launch
+        || old_silent != settings.silent_start
+        || (settings.auto_launch && old_tun != settings.enable_tun);
+    let effective_mode = if cur_mode == "pending"
+        && settings.auto_launch
+        && settings.enable_tun
+        && system::is_elevated()
+    {
+        system::detect_auto_launch_mode()
+    } else {
+        cur_mode
+    };
+    let can_upgrade_task = settings.auto_launch
+        && settings.enable_tun
+        && system::is_elevated()
+        && effective_mode != "task";
+
+    let new_auto_launch_mode = if autostart_fields_changed || can_upgrade_task {
+        Some(system::set_auto_launch(
+            settings.auto_launch,
+            settings.silent_start,
+            settings.enable_tun,
+        )?)
+    } else {
+        None
+    };
+
+    persist_settings(&settings)?;
+
+    let (need_cold_restart, need_hot_reload, sysproxy_was_on) = {
+        let mut guard = state.inner.lock().await;
+        if let Some(m) = new_auto_launch_mode {
+            guard.auto_launch_mode = m;
+        }
+        refresh_child_alive(&mut guard);
+        let running = guard.child.is_some();
+        let was_on = sysproxy::is_system_proxy_enabled(guard.settings.mixed_port);
+        let cold = running
+            && (guard.settings.mixed_port != settings.mixed_port
+                || guard.settings.enable_tun != settings.enable_tun);
+        let hot = running
+            && !cold
+            && (guard.settings.enable_doh_fakeip != settings.enable_doh_fakeip
+                || guard.settings.disable_disk_logs != settings.disable_disk_logs
+                || guard.settings.allow_lan != settings.allow_lan);
+        guard.settings = settings.clone();
+        (cold, hot, was_on)
+    };
+
+    crate::apply_theme_icons(&app, &settings.theme);
+
+    if sysproxy_was_on {
+        let _ = sysproxy::enable_system_proxy(settings.mixed_port);
+    }
+    if need_cold_restart {
+        if let Err(e) = start_core_internal(&state).await {
+            crate::sync_tray_menu(&app, &state).await;
+            return Err(e);
+        }
+    } else if need_hot_reload {
+        if let Err(e) = reload_core_config_internal(&state).await {
+            crate::sync_tray_menu(&app, &state).await;
+            return Err(e);
+        }
+    }
+    crate::sync_tray_menu(&app, &state).await;
+
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn clear_local_privacy_data(state: State<'_, AppState>) -> Result<(), String> {
+    clear_purity_history()?;
+    let mut guard = state.inner.lock().await;
+    guard.purity_history.clear();
+    Ok(())
+}
+
+fn is_preferred_selector_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    name.contains("节点选择")
+        || name.contains("代理")
+        || name.contains("选择")
+        || low.contains("proxy")
+}
+
+fn resolve_primary_leaf_node(payload: &ProxiesPayload) -> Option<String> {
+    let start_group = payload
+        .groups
+        .iter()
+        .find(|g| g.group_type == "Selector" && is_preferred_selector_name(&g.name))
+        .or_else(|| payload.groups.iter().find(|g| g.group_type == "Selector"))
+        .or_else(|| payload.groups.first())?;
+
+    let mut cur = start_group.now.trim().to_string();
+    if cur.is_empty() {
+        return None;
+    }
+
+    let mut visited = HashSet::new();
+    visited.insert(start_group.name.clone());
+    for _ in 0..8 {
+        if !visited.insert(cur.clone()) {
+            break;
+        }
+        if let Some(next_group) = payload.groups.iter().find(|g| g.name == cur) {
+            let next_now = next_group.now.trim();
+            if next_now.is_empty() {
+                break;
+            }
+            cur = next_now.to_string();
+        } else {
+            break;
+        }
+    }
+
+    Some(format!("{} / {}", start_group.name, cur))
+}
+
+#[tauri::command]
+pub async fn run_purity_check(
+    state: State<'_, AppState>,
+    compare_direct: bool,
+) -> Result<PurityReport, String> {
+    let (settings, running, tun_active, mode, creds) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let is_running = guard.child.is_some();
+        let tun = is_running && guard.settings.enable_tun && system::is_elevated();
+        let c = match (&guard.controller_addr, &guard.controller_secret) {
+            (Some(a), Some(s)) if is_running => Some((a.clone(), s.clone())),
+            _ => None,
+        };
+        (
+            guard.settings.clone(),
+            is_running,
+            tun,
+            guard.meta.mode.clone(),
+            c,
+        )
+    };
+
+    let mut current_node: Option<String> = None;
+    if let Some((addr, secret)) = creds {
+        if let Ok(p) = clash_api::get_proxies(&addr, &secret).await {
+            current_node = resolve_primary_leaf_node(&p);
+        }
+    }
+
+    let report = purity::run_purity_check(
+        &settings,
+        running,
+        tun_active,
+        &mode,
+        compare_direct,
+        current_node,
+    )
+    .await?;
+
+    let mut guard = state.inner.lock().await;
+    guard.purity_history.insert(0, report.clone());
+    if guard.purity_history.len() > 30 {
+        guard.purity_history.truncate(30);
+    }
+    let _ = save_purity_history(&guard.purity_history);
+
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn get_purity_history(state: State<'_, AppState>) -> Result<Vec<PurityReport>, String> {
+    let guard = state.inner.lock().await;
+    Ok(guard.purity_history.clone())
+}
+
+#[tauri::command]
+pub async fn get_rules(state: State<'_, AppState>) -> Result<Vec<RuleItem>, String> {
+    let (creds, active_id) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let creds = match (&guard.controller_addr, &guard.controller_secret) {
+            (Some(a), Some(s)) if guard.child.is_some() => Some((a.clone(), s.clone())),
+            _ => None,
+        };
+        (creds, guard.meta.active_profile_id.clone())
+    };
+
+    if let Some((addr, secret)) = creds {
+        if let Ok(rules) = clash_api::get_rules(&addr, &secret).await {
+            return Ok(rules);
+        }
+    }
+
+    if let Some(pid) = active_id {
+        if let Ok(content) = profile::read_profile_content(&pid) {
+            return Ok(profile::parse_rules_from_yaml(&content));
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+#[tauri::command]
+pub async fn get_profile_content(id: String) -> Result<String, String> {
+    profile::read_profile_content(&id)
+}
+
+#[tauri::command]
+pub async fn save_profile_content(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    yaml_content: String,
+) -> Result<ProfileItem, String> {
+    let (updated_item, should_reload) = {
+        let mut guard = state.inner.lock().await;
+        let is_active = guard.meta.active_profile_id.as_deref() == Some(id.as_str());
+        refresh_child_alive(&mut guard);
+        let running = guard.child.is_some();
+
+        let item = guard
+            .meta
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置不存在".to_string())?;
+
+        profile::update_existing_profile_file(item, &yaml_content, None)?;
+        let cloned = item.clone();
+        save_meta(&guard.meta)?;
+        (cloned, is_active && running)
+    };
+
+    if should_reload {
+        reload_core_config_internal(&state).await?;
+    }
+    crate::sync_tray_menu(&app, &state).await;
+
+    Ok(updated_item)
+}
+
+#[tauri::command]
+pub async fn rename_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    new_name: String,
+) -> Result<ProfileItem, String> {
+    let trimmed = new_name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("配置名称不能为空".to_string());
+    }
+
+    let cloned = {
+        let mut guard = state.inner.lock().await;
+        let item = guard
+            .meta
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置不存在".to_string())?;
+        item.name = trimmed;
+        let c = item.clone();
+        save_meta(&guard.meta)?;
+        c
+    };
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(cloned)
+}
+
+#[tauri::command]
+pub async fn open_profile_in_folder(id: String) -> Result<(), String> {
+    let path = profile::profile_file_path(&id);
+    if !path.exists() {
+        return Err("配置文件不存在".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map_err(|e| format!("打开资源管理器失败: {e}"))?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn probe_current_ip(state: State<'_, AppState>) -> Result<QuickIpInfo, String> {
+    let (settings, running) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        (guard.settings.clone(), guard.child.is_some())
+    };
+    purity::probe_current_ip(&settings, running).await
+}

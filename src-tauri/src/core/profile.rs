@@ -1,0 +1,260 @@
+use std::fs;
+use std::path::PathBuf;
+use chrono::Utc;
+use uuid::Uuid;
+
+use crate::core::config::{atomic_write_bytes, profiles_dir};
+use crate::models::{ProfileItem, RuleItem, SubscriptionInfo};
+
+fn parse_u64_num(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(v) = s.parse::<u64>() {
+        return Some(v);
+    }
+    s.parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite() && *f >= 0.0)
+        .map(|f| f as u64)
+}
+
+pub fn parse_subscription_userinfo(header_val: &str) -> Option<SubscriptionInfo> {
+    let mut upload = 0u64;
+    let mut download = 0u64;
+    let mut total = 0u64;
+    let mut expire: Option<i64> = None;
+    let mut has_any = false;
+
+    for part in header_val.split(|c| c == ';' || c == ',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let Some(num) = parse_u64_num(v) else {
+            continue;
+        };
+        match key.as_str() {
+            "upload" => {
+                upload = num;
+                has_any = true;
+            }
+            "download" => {
+                download = num;
+                has_any = true;
+            }
+            "total" => {
+                total = num;
+                has_any = true;
+            }
+            "expire" => {
+                if num > 0 {
+                    expire = Some(num as i64);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if has_any {
+        Some(SubscriptionInfo {
+            upload,
+            download,
+            total,
+            expire,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn profile_file_path(id: &str) -> PathBuf {
+    profiles_dir().join(format!("{id}.yaml"))
+}
+
+pub fn validate_clash_yaml(content: &str) -> Result<(usize, usize), String> {
+    let val: serde_yaml::Value =
+        serde_yaml::from_str(content).map_err(|e| format!("YAML 语法校验失败: {e}"))?;
+    let map = val
+        .as_mapping()
+        .ok_or_else(|| "配置内容根节点必须为 YAML Mapping".to_string())?;
+
+    let has_proxies = map.contains_key(&serde_yaml::Value::String("proxies".into()));
+    let has_groups = map.contains_key(&serde_yaml::Value::String("proxy-groups".into()));
+    let has_rules = map.contains_key(&serde_yaml::Value::String("rules".into()));
+
+    if !has_proxies && !has_groups && !has_rules {
+        return Err("YAML 缺少 Clash 关键字段（proxies / proxy-groups / rules）".to_string());
+    }
+
+    let node_count = map
+        .get(&serde_yaml::Value::String("proxies".into()))
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.len())
+        .unwrap_or(0);
+
+    let rule_count = map
+        .get(&serde_yaml::Value::String("rules".into()))
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.len())
+        .unwrap_or(0);
+
+    Ok((node_count, rule_count))
+}
+
+pub async fn fetch_remote_yaml(url: &str) -> Result<(String, Option<SubscriptionInfo>), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("订阅链接必须以 http:// 或 https:// 开头".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("clash-verge/v2.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .get(trimmed)
+        .send()
+        .await
+        .map_err(|e| format!("拉取远程订阅失败: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("远程订阅返回 HTTP 状态码 {}", resp.status()));
+    }
+
+    let sub_info = resp
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_subscription_userinfo);
+
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取订阅响应内容失败: {e}"))?;
+
+    Ok((text, sub_info))
+}
+
+pub fn save_new_profile(
+    name: String,
+    source_type: &str,
+    url: Option<String>,
+    yaml_content: &str,
+    subscription_info: Option<SubscriptionInfo>,
+) -> Result<ProfileItem, String> {
+    let (node_count, rule_count) = validate_clash_yaml(yaml_content)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let path = profile_file_path(&id);
+    atomic_write_bytes(&path, yaml_content.as_bytes())?;
+
+    Ok(ProfileItem {
+        id,
+        name,
+        source_type: source_type.to_string(),
+        url,
+        updated_at: Utc::now().to_rfc3339(),
+        node_count,
+        rule_count,
+        file_size: yaml_content.len() as u64,
+        last_error: None,
+        update_interval_hours: 0,
+        subscription_info,
+    })
+}
+
+pub fn update_existing_profile_file(
+    item: &mut ProfileItem,
+    yaml_content: &str,
+    subscription_info: Option<SubscriptionInfo>,
+) -> Result<(), String> {
+    let (node_count, rule_count) = validate_clash_yaml(yaml_content)?;
+    let path = profile_file_path(&item.id);
+    atomic_write_bytes(&path, yaml_content.as_bytes())?;
+    item.node_count = node_count;
+    item.rule_count = rule_count;
+    item.file_size = yaml_content.len() as u64;
+    item.updated_at = Utc::now().to_rfc3339();
+    item.last_error = None;
+    if subscription_info.is_some() {
+        item.subscription_info = subscription_info;
+    }
+    Ok(())
+}
+
+pub fn count_rules_for_profile(id: &str) -> usize {
+    read_profile_content(id)
+        .ok()
+        .map(|content| parse_rules_from_yaml(&content).len())
+        .unwrap_or(0)
+}
+
+pub fn read_profile_content(id: &str) -> Result<String, String> {
+    let path = profile_file_path(id);
+    fs::read_to_string(&path).map_err(|e| format!("读取订阅配置文件失败: {e}"))
+}
+
+pub fn delete_profile_file(id: &str) {
+    let path = profile_file_path(id);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+pub fn parse_rules_from_yaml(yaml_content: &str) -> Vec<RuleItem> {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(yaml_content) else {
+        return Vec::new();
+    };
+    let Some(seq) = doc
+        .get(&serde_yaml::Value::String("rules".into()))
+        .and_then(|v| v.as_sequence())
+    else {
+        return Vec::new();
+    };
+
+    seq.iter()
+        .filter_map(|v| v.as_str())
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+            if parts.len() == 2 {
+                Some(RuleItem {
+                    rule_type: parts[0].to_string(),
+                    payload: String::new(),
+                    proxy: parts[1].to_string(),
+                })
+            } else if parts.len() >= 3 {
+                Some(RuleItem {
+                    rule_type: parts[0].to_string(),
+                    payload: parts[1].to_string(),
+                    proxy: parts[2].to_string(),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub fn sample_direct_yaml() -> &'static str {
+    r#"proxies: []
+proxy-groups:
+  - name: "节点选择"
+    type: select
+    proxies:
+      - DIRECT
+  - name: "漏网之鱼"
+    type: select
+    proxies:
+      - DIRECT
+rules:
+  - GEOIP,LAN,DIRECT
+  - MATCH,节点选择
+"#
+}
