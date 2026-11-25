@@ -690,6 +690,16 @@ export const App: React.FC = () => {
                   await refreshAll();
                 }, "配置已重命名")
               }
+              onUpdateUrl={(id, newUrl, refreshNow) =>
+                runActionBool(
+                  "profile",
+                  async () => {
+                    await api.updateProfileUrl(id, newUrl, refreshNow);
+                    await refreshAll();
+                  },
+                  refreshNow ? "订阅链接已更新并拉取最新配置" : "订阅链接已保存"
+                )
+              }
               onOpenFolder={(id) =>
                 runAction("profileFolder", async () => {
                   await api.openProfileInFolder(id);

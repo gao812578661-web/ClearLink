@@ -35,6 +35,7 @@ interface ProfilesProps {
   onReadContent: (id: string) => Promise<string>;
   onSaveContent: (id: string, yamlContent: string) => Promise<boolean>;
   onRename: (id: string, newName: string) => Promise<boolean>;
+  onUpdateUrl: (id: string, newUrl: string, refreshNow: boolean) => Promise<boolean>;
   onOpenFolder: (id: string) => Promise<boolean | void>;
   onNotify: (text: string, isError?: boolean) => void;
 }
@@ -62,6 +63,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
   onReadContent,
   onSaveContent,
   onRename,
+  onUpdateUrl,
   onOpenFolder,
   onNotify,
 }) => {
@@ -90,6 +92,13 @@ export const Profiles: React.FC<ProfilesProps> = ({
     newName: string;
   } | null>(null);
 
+  // Edit URL Modal State
+  const [urlTarget, setUrlTarget] = useState<{
+    profile: ProfileItem;
+    newUrl: string;
+    refreshNow: boolean;
+  } | null>(null);
+
   // Schedule Modal State
   const [intervalTarget, setIntervalTarget] = useState<{
     profile: ProfileItem;
@@ -115,7 +124,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const menuW = 210;
-    const menuH = 305;
+    const menuH = 340;
     const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
     setCtxMenu({ x: Math.max(8, x), y: Math.max(8, y), profile });
@@ -474,6 +483,23 @@ export const Profiles: React.FC<ProfilesProps> = ({
             打开所在目录
           </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              const p = ctxMenu.profile;
+              setCtxMenu(null);
+              setUrlTarget({
+                profile: p,
+                newUrl: p.url ?? "",
+                refreshNow: true,
+              });
+            }}
+            className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            修改订阅链接
+          </button>
+
           {ctxMenu.profile.sourceType === "remote" && ctxMenu.profile.url && (
             <button
               type="button"
@@ -583,6 +609,75 @@ export const Profiles: React.FC<ProfilesProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Subscription URL Modal */}
+      {urlTarget && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const t = urlTarget;
+              if (!t.newUrl.trim()) return;
+              const ok = await onUpdateUrl(t.profile.id, t.newUrl.trim(), t.refreshNow);
+              if (ok) setUrlTarget(null);
+            }}
+            className="mac-card w-full max-w-lg p-5 space-y-4"
+            style={{ borderColor: "var(--border-strong)" }}
+          >
+            <div>
+              <div className="text-[14px] font-semibold flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-[#007aff]" />
+                修改订阅链接
+              </div>
+              <div className="text-[12px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                配置：{urlTarget.profile.name}
+              </div>
+            </div>
+            <input
+              type="url"
+              autoFocus
+              required
+              placeholder="输入新的 Clash 订阅地址 (https://...)"
+              value={urlTarget.newUrl}
+              onChange={(e) =>
+                setUrlTarget((prev) => (prev ? { ...prev, newUrl: e.target.value } : null))
+              }
+              className="w-full px-3 py-2 rounded-xl border text-[12px] font-mono bg-transparent outline-none"
+              style={{ borderColor: "var(--border-strong)" }}
+            />
+            <label className="flex items-center gap-2 text-[12px] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={urlTarget.refreshNow}
+                onChange={(e) =>
+                  setUrlTarget((prev) => (prev ? { ...prev, refreshNow: e.target.checked } : null))
+                }
+                className="rounded accent-[#007aff]"
+              />
+              <span style={{ color: "var(--text-secondary)" }}>
+                保存后立即拉取并校验新订阅（失败不会覆盖原有效配置）
+              </span>
+            </label>
+            <div className="flex justify-end gap-2 text-[12px]">
+              <button
+                type="button"
+                onClick={() => setUrlTarget(null)}
+                className="px-3.5 py-1.5 rounded-xl border cursor-pointer"
+                style={{ borderColor: "var(--border-hairline)" }}
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+              >
+                {busy ? "处理中..." : urlTarget.refreshNow ? "保存并更新" : "仅保存链接"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

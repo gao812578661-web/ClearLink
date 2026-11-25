@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use chrono::Utc;
@@ -107,23 +108,62 @@ pub fn validate_clash_yaml(content: &str) -> Result<(usize, usize), String> {
     Ok((node_count, rule_count))
 }
 
-pub async fn fetch_remote_yaml(url: &str) -> Result<(String, Option<SubscriptionInfo>), String> {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err("订阅链接必须以 http:// 或 https:// 开头".to_string());
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut chain = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.is_empty() && !chain.iter().any(|existing| existing.contains(&msg)) {
+            chain.push(msg);
+        }
+        if chain.len() >= 4 {
+            break;
+        }
+        cur = src.source();
     }
+    let joined = chain.join(" -> ");
+    let low = joined.to_ascii_lowercase();
+    let hint = if err.is_timeout() || low.contains("timed out") {
+        "连接超时"
+    } else if low.contains("dns") || low.contains("failed to lookup") || low.contains("no such host") {
+        "DNS 解析失败"
+    } else if low.contains("tls")
+        || low.contains("ssl")
+        || low.contains("handshake")
+        || low.contains("unexpected eof")
+        || low.contains("close_notify")
+        || low.contains("certificate")
+    {
+        "TLS/SSL 握手失败（服务端异常或连接被重置）"
+    } else if low.contains("connection refused") {
+        "连接被拒绝"
+    } else if low.contains("reset") {
+        "连接被重置"
+    } else {
+        "网络请求异常"
+    };
+    format!("{hint}: {joined}")
+}
 
-    let client = reqwest::Client::builder()
+async fn fetch_remote_yaml_once(
+    url: &str,
+    proxy_url: Option<&str>,
+) -> Result<(String, Option<SubscriptionInfo>), String> {
+    let mut builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
-        .user_agent("clash-verge/v2.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+        .user_agent("clash-verge/v2.0");
 
+    builder = match proxy_url {
+        Some(p) => builder.proxy(reqwest::Proxy::all(p).map_err(|e| format!("代理配置无效: {e}"))?),
+        None => builder.no_proxy(),
+    };
+
+    let client = builder.build().map_err(|e| e.to_string())?;
     let resp = client
-        .get(trimmed)
+        .get(url)
         .send()
         .await
-        .map_err(|e| format!("拉取远程订阅失败: {e}"))?;
+        .map_err(|e| format_reqwest_error(&e))?;
 
     if !resp.status().is_success() {
         return Err(format!("远程订阅返回 HTTP 状态码 {}", resp.status()));
@@ -141,6 +181,33 @@ pub async fn fetch_remote_yaml(url: &str) -> Result<(String, Option<Subscription
         .map_err(|e| format!("读取订阅响应内容失败: {e}"))?;
 
     Ok((text, sub_info))
+}
+
+pub async fn fetch_remote_yaml(
+    url: &str,
+    proxy_port: Option<u16>,
+) -> Result<(String, Option<SubscriptionInfo>), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("订阅链接必须以 http:// 或 https:// 开头".to_string());
+    }
+
+    match fetch_remote_yaml_once(trimmed, None).await {
+        Ok(res) => Ok(res),
+        Err(direct_err) => {
+            if let Some(port) = proxy_port {
+                let proxy_url = format!("http://127.0.0.1:{port}");
+                match fetch_remote_yaml_once(trimmed, Some(&proxy_url)).await {
+                    Ok(res) => Ok(res),
+                    Err(proxy_err) => Err(format!(
+                        "拉取远程订阅失败（直连: {direct_err}；经本地代理: {proxy_err}）"
+                    )),
+                }
+            } else {
+                Err(format!("拉取远程订阅失败（{direct_err}）"))
+            }
+        }
+    }
 }
 
 pub fn save_new_profile(

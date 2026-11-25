@@ -100,6 +100,8 @@ export const api = {
     invoke<ProfileItem>("save_profile_content", { id, yamlContent }),
   renameProfile: (id: string, newName: string) =>
     invoke<ProfileItem>("rename_profile", { id, newName }),
+  updateProfileUrl: (id: string, newUrl: string, refreshNow = true) =>
+    invoke<ProfileItem>("update_profile_url", { id, newUrl, refreshNow }),
   openProfileInFolder: (id: string) =>
     invoke<void>("open_profile_in_folder", { id }),
 

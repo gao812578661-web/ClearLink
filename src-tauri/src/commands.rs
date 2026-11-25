@@ -484,7 +484,12 @@ pub async fn import_remote_profile(
     url: String,
     update_interval_hours: Option<u32>,
 ) -> Result<ProfileItem, String> {
-    let (yaml_content, sub_info) = profile::fetch_remote_yaml(&url).await?;
+    let proxy_port = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        guard.child.is_some().then_some(guard.settings.mixed_port)
+    };
+    let (yaml_content, sub_info) = profile::fetch_remote_yaml(&url, proxy_port).await?;
     let mut item = profile::save_new_profile(name, "remote", Some(url), &yaml_content, sub_info)?;
     item.update_interval_hours = update_interval_hours.unwrap_or(0);
 
@@ -545,18 +550,21 @@ pub async fn create_sample_profile(
 }
 
 pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<ProfileItem, String> {
-    let url = {
-        let guard = state.inner.lock().await;
-        guard
+    let (url, proxy_port) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let port = guard.child.is_some().then_some(guard.settings.mixed_port);
+        let url = guard
             .meta
             .profiles
             .iter()
             .find(|p| p.id == id)
             .and_then(|p| p.url.clone())
-            .ok_or_else(|| "未找到该远程订阅链接".to_string())?
+            .ok_or_else(|| "未找到该远程订阅链接".to_string())?;
+        (url, port)
     };
 
-    let fetch_res = profile::fetch_remote_yaml(&url).await;
+    let fetch_res = profile::fetch_remote_yaml(&url, proxy_port).await;
     let (updated_item, should_restart) = {
         let mut guard = state.inner.lock().await;
         let is_active = guard.meta.active_profile_id.as_deref() == Some(id);
@@ -988,6 +996,72 @@ pub async fn rename_profile(
     };
     crate::sync_tray_menu(&app, &state).await;
     Ok(cloned)
+}
+
+#[tauri::command]
+pub async fn update_profile_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    new_url: String,
+    refresh_now: Option<bool>,
+) -> Result<ProfileItem, String> {
+    let trimmed = new_url.trim().to_string();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("订阅链接必须以 http:// 或 https:// 开头".to_string());
+    }
+
+    let proxy_port = {
+        let mut guard = state.inner.lock().await;
+        if !guard.meta.profiles.iter().any(|p| p.id == id) {
+            return Err("配置不存在".to_string());
+        }
+        refresh_child_alive(&mut guard);
+        guard.child.is_some().then_some(guard.settings.mixed_port)
+    };
+
+    let (updated_item, should_reload) = if refresh_now.unwrap_or(true) {
+        let (content, sub_info) = profile::fetch_remote_yaml(&trimmed, proxy_port).await?;
+        let mut guard = state.inner.lock().await;
+        let is_active = guard.meta.active_profile_id.as_deref() == Some(id.as_str());
+        refresh_child_alive(&mut guard);
+        let running = guard.child.is_some();
+
+        let item = guard
+            .meta
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置已被删除".to_string())?;
+
+        profile::update_existing_profile_file(item, &content, sub_info)?;
+        item.url = Some(trimmed);
+        item.source_type = "remote".to_string();
+        let cloned = item.clone();
+        save_meta(&guard.meta)?;
+        (cloned, is_active && running)
+    } else {
+        let mut guard = state.inner.lock().await;
+        let item = guard
+            .meta
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置不存在".to_string())?;
+        item.url = Some(trimmed);
+        item.source_type = "remote".to_string();
+        item.last_error = None;
+        let cloned = item.clone();
+        save_meta(&guard.meta)?;
+        (cloned, false)
+    };
+
+    if should_reload {
+        reload_core_config_internal(&state).await?;
+    }
+    state.schedule_notify.notify_one();
+    crate::sync_tray_menu(&app, &state).await;
+    Ok(updated_item)
 }
 
 #[tauri::command]

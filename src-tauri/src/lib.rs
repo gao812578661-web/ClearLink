@@ -20,7 +20,7 @@ use crate::commands::{
     relaunch_as_admin, rename_profile, restart_core, run_purity_check, save_profile_content,
     save_settings, select_proxy, set_profile_update_interval, set_proxy_mode, start_core,
     start_core_internal, stop_core, stop_core_internal, test_group_delays, test_proxy_delay,
-    toggle_system_proxy, toggle_tun_mode,
+    toggle_system_proxy, toggle_tun_mode, update_profile_url,
 };
 use crate::core::{clash_api, config, sysproxy, system};
 use crate::models::ProxyMode;
@@ -361,6 +361,7 @@ pub fn run() {
             get_profile_content,
             save_profile_content,
             rename_profile,
+            update_profile_url,
             open_profile_in_folder,
             get_rules,
             get_settings,
