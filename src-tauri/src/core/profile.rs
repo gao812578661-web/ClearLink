@@ -183,6 +183,42 @@ async fn fetch_remote_yaml_once(
     Ok((text, sub_info))
 }
 
+fn is_retryable_fetch_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    err.contains("TLS/SSL")
+        || low.contains("handshake")
+        || err.contains("连接超时")
+        || err.contains("连接被重置")
+        || err.contains("连接被拒绝")
+        || err.contains("DNS")
+        || err.contains("网络请求异常")
+        || err.contains("读取订阅响应内容失败")
+        || err.contains("HTTP 状态码 5")
+}
+
+async fn fetch_remote_yaml_with_retry(
+    url: &str,
+    proxy_url: Option<&str>,
+    max_attempts: usize,
+) -> Result<(String, Option<SubscriptionInfo>), String> {
+    let attempts = max_attempts.max(1);
+    let mut last_err = String::new();
+    for attempt in 1..=attempts {
+        match fetch_remote_yaml_once(url, proxy_url).await {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                last_err = err;
+                if attempt < attempts && is_retryable_fetch_error(&last_err) {
+                    tokio::time::sleep(std::time::Duration::from_millis(600 * attempt as u64)).await;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
 pub async fn fetch_remote_yaml(
     url: &str,
     proxy_port: Option<u16>,
@@ -192,12 +228,12 @@ pub async fn fetch_remote_yaml(
         return Err("订阅链接必须以 http:// 或 https:// 开头".to_string());
     }
 
-    match fetch_remote_yaml_once(trimmed, None).await {
+    match fetch_remote_yaml_with_retry(trimmed, None, 3).await {
         Ok(res) => Ok(res),
         Err(direct_err) => {
             if let Some(port) = proxy_port {
                 let proxy_url = format!("http://127.0.0.1:{port}");
-                match fetch_remote_yaml_once(trimmed, Some(&proxy_url)).await {
+                match fetch_remote_yaml_with_retry(trimmed, Some(&proxy_url), 2).await {
                     Ok(res) => Ok(res),
                     Err(proxy_err) => Err(format!(
                         "拉取远程订阅失败（直连: {direct_err}；经本地代理: {proxy_err}）"
