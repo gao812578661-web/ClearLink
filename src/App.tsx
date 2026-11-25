@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { api, isTauriEnv } from "./api/tauri";
+import { api, isTauriEnv, winShowAndFocus } from "./api/tauri";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Dashboard } from "./pages/Dashboard";
@@ -88,21 +88,64 @@ export const App: React.FC = () => {
     }, isError ? 6000 : 3500);
   }, []);
 
-  // Apply theme class
+  // Apply theme class without resetting before settings load
   useEffect(() => {
-    const mode = settings?.theme ?? "system";
+    const readInitialTheme = (): ThemeMode => {
+      const injected = (window as unknown as { __SR_INITIAL_THEME__?: string }).__SR_INITIAL_THEME__;
+      if (injected === "dark" || injected === "light" || injected === "system") {
+        return injected;
+      }
+      try {
+        const stored = localStorage.getItem("sr_theme");
+        if (stored === "dark" || stored === "light" || stored === "system") {
+          return stored;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return "system";
+    };
+
+    const mode: ThemeMode = settings?.theme ?? readInitialTheme();
+    if (settings?.theme) {
+      try {
+        localStorage.setItem("sr_theme", settings.theme);
+      } catch {
+        // ignore storage errors
+      }
+    }
+
     const apply = () => {
       const dark =
         mode === "dark" ||
         (mode === "system" &&
           window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.classList.toggle("dark", dark);
+      const root = document.documentElement;
+      root.classList.toggle("dark", dark);
+      root.style.backgroundColor = dark ? "#16171a" : "#f5f5f7";
+      root.style.colorScheme = dark ? "dark" : "light";
     };
     apply();
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, [settings?.theme]);
+
+  // Reveal main window only after the first styled frame has painted
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        void winShowAndFocus().catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, []);
 
   const handleProbeQuickIp = useCallback(async () => {
     if (!isTauriEnv()) return;

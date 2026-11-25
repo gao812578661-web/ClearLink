@@ -39,6 +39,13 @@ export async function winStartDragging(): Promise<void> {
   await getCurrentWindow().startDragging();
 }
 
+export async function winShowAndFocus(): Promise<void> {
+  if (!isTauriEnv()) return;
+  const w = getCurrentWindow();
+  await w.show();
+  await w.setFocus();
+}
+
 export const api = {
   getCoreStatus: () => invoke<CoreStatus>("get_core_status"),
   startCore: () => invoke<CoreStatus>("start_core"),

@@ -197,6 +197,14 @@ pub fn resolve_is_dark(theme: &str) -> bool {
     }
 }
 
+fn theme_window_colors(is_dark: bool) -> (tauri::window::Color, tauri::Theme) {
+    if is_dark {
+        (tauri::window::Color(0x16, 0x17, 0x1a, 0xff), tauri::Theme::Dark)
+    } else {
+        (tauri::window::Color(0xf5, 0xf5, 0xf7, 0xff), tauri::Theme::Light)
+    }
+}
+
 pub fn apply_theme_icons(app: &AppHandle, theme: &str) {
     let dark = resolve_is_dark(theme);
     let tray_bytes: &[u8] = if dark {
@@ -216,6 +224,9 @@ pub fn apply_theme_icons(app: &AppHandle, theme: &str) {
         }
     }
     if let Some(win) = app.get_webview_window("main") {
+        let (bg, win_theme) = theme_window_colors(dark);
+        let _ = win.set_background_color(Some(bg));
+        let _ = win.set_theme(Some(win_theme));
         if let Ok(img) = Image::from_bytes(win_bytes) {
             let _ = win.set_icon(img);
         }
@@ -223,7 +234,31 @@ pub fn apply_theme_icons(app: &AppHandle, theme: &str) {
 }
 
 fn create_main_window(app: &AppHandle, theme: &str) -> tauri::Result<tauri::WebviewWindow> {
-    let win_bytes: &[u8] = if resolve_is_dark(theme) {
+    let is_dark = resolve_is_dark(theme);
+    let (bg, win_theme) = theme_window_colors(is_dark);
+    let theme_json = serde_json::to_string(theme).unwrap_or_else(|_| "\"system\"".to_string());
+    let init_script = format!(
+        r##"(function() {{
+  var mode = {theme_json};
+  var isDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  window.__SR_INITIAL_THEME__ = mode;
+  window.__SR_INITIAL_DARK__ = isDark;
+  try {{ localStorage.setItem("sr_theme", mode); }} catch (e) {{}}
+  var apply = function() {{
+    var root = document.documentElement;
+    if (!root) return;
+    root.classList.toggle("dark", isDark);
+    root.style.backgroundColor = isDark ? "#16171a" : "#f5f5f7";
+    root.style.colorScheme = isDark ? "dark" : "light";
+  }};
+  apply();
+  if (!document.documentElement) {{
+    document.addEventListener("DOMContentLoaded", apply, {{ once: true }});
+  }}
+}})();"##
+    );
+
+    let win_bytes: &[u8] = if is_dark {
         include_bytes!("../icons/128x128-dark.png")
     } else {
         include_bytes!("../icons/128x128.png")
@@ -238,11 +273,24 @@ fn create_main_window(app: &AppHandle, theme: &str) -> tauri::Result<tauri::Webv
     .min_inner_size(920.0, 620.0)
     .decorations(false)
     .resizable(true)
-    .center();
+    .center()
+    .background_color(bg)
+    .theme(Some(win_theme))
+    .visible(false)
+    .initialization_script(&init_script);
     if let Ok(img) = Image::from_bytes(win_bytes) {
         builder = builder.icon(img)?;
     }
-    builder.build()
+    let win = builder.build()?;
+    let fallback_win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        if !fallback_win.is_visible().unwrap_or(true) {
+            let _ = fallback_win.show();
+            let _ = fallback_win.set_focus();
+        }
+    });
+    Ok(win)
 }
 
 fn show_or_recreate_main_window(app: &AppHandle) {
@@ -257,10 +305,7 @@ fn show_or_recreate_main_window(app: &AppHandle) {
     let theme = tauri::async_runtime::block_on(async {
         state.inner.lock().await.settings.theme.clone()
     });
-    if let Ok(win) = create_main_window(app, &theme) {
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
+    let _ = create_main_window(app, &theme);
 }
 
 fn shutdown_cleanup(app: &AppHandle) {

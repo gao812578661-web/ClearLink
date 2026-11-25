@@ -4,6 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Shadowrocket</title>
+    <script>
+      (function () {
+        var mode = window.__SR_INITIAL_THEME__;
+        if (mode !== "dark" && mode !== "light" && mode !== "system") {
+          try {
+            mode = localStorage.getItem("sr_theme") || "system";
+          } catch (e) {
+            mode = "system";
+          }
+        }
+        var dark =
+          typeof window.__SR_INITIAL_DARK__ === "boolean" && window.__SR_INITIAL_THEME__ === mode
+            ? window.__SR_INITIAL_DARK__
+            : mode === "dark" ||
+              (mode === "system" &&
+                window.matchMedia &&
+                window.matchMedia("(prefers-color-scheme: dark)").matches);
+        var root = document.documentElement;
+        root.classList.toggle("dark", dark);
+        root.style.backgroundColor = dark ? "#16171a" : "#f5f5f7";
+        root.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body class="antialiased select-none overflow-hidden">
     <div id="root"></div>
