@@ -23,6 +23,7 @@ fn refresh_child_alive(inner: &mut crate::state::RuntimeInner) {
                 inner.child = None;
                 inner.controller_addr = None;
                 inner.controller_secret = None;
+                inner.sub_proxy_port = None;
                 inner.core_version = None;
                 inner.last_error = Some(format!("mihomo 内核意外退出 ({status})"));
             }
@@ -75,6 +76,7 @@ pub async fn stop_core_internal(state: &AppState) -> CoreStatus {
         let mut guard = state.inner.lock().await;
         guard.controller_addr = None;
         guard.controller_secret = None;
+        guard.sub_proxy_port = None;
         guard.core_version = None;
         guard.child.take()
     };
@@ -110,12 +112,20 @@ pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String>
     let profile_yaml = profile::read_profile_content(&profile_id)?;
 
     let port = mihomo::pick_free_controller_port();
+    let sub_port = mihomo::pick_free_local_port(&[port, settings.mixed_port]);
     let addr = format!("127.0.0.1:{port}");
     let secret = mihomo::generate_random_secret();
     let is_admin = system::is_elevated();
     let tun_active = settings.enable_tun && is_admin;
-    let runtime_yaml =
-        mihomo::build_runtime_yaml(&profile_yaml, &settings, &mode, &addr, &secret, tun_active)?;
+    let runtime_yaml = mihomo::build_runtime_yaml(
+        &profile_yaml,
+        &settings,
+        &mode,
+        &addr,
+        &secret,
+        tun_active,
+        Some(sub_port),
+    )?;
 
     let mut child = mihomo::spawn_mihomo(&core_path, &runtime_yaml).await?;
 
@@ -125,6 +135,7 @@ pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String>
             guard.child = Some(child);
             guard.controller_addr = Some(addr);
             guard.controller_secret = Some(secret);
+            guard.sub_proxy_port = Some(sub_port);
             guard.core_version = ver;
             guard.last_error = if settings.enable_tun && !is_admin {
                 Some("已以普通权限启动；TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string())
@@ -153,7 +164,7 @@ async fn get_controller_creds(state: &AppState) -> Result<(String, String), Stri
 }
 
 pub async fn reload_core_config_internal(state: &AppState) -> Result<CoreStatus, String> {
-    let (settings, mode, active_id, creds) = {
+    let (settings, mode, active_id, creds, existing_sub_port) = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
         let c = match (&guard.controller_addr, &guard.controller_secret) {
@@ -165,6 +176,7 @@ pub async fn reload_core_config_internal(state: &AppState) -> Result<CoreStatus,
             guard.meta.mode.clone(),
             guard.meta.active_profile_id.clone(),
             c,
+            guard.sub_proxy_port,
         )
     };
 
@@ -177,10 +189,24 @@ pub async fn reload_core_config_internal(state: &AppState) -> Result<CoreStatus,
         .ok_or_else(|| "尚未激活任何订阅配置，请先在「订阅配置」导入或激活配置".to_string())?;
     let profile_yaml = profile::read_profile_content(&profile_id)?;
 
+    let ctrl_port = addr
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or(19090);
+    let sub_port =
+        existing_sub_port.unwrap_or_else(|| mihomo::pick_free_local_port(&[ctrl_port, settings.mixed_port]));
+
     let is_admin = system::is_elevated();
     let tun_active = settings.enable_tun && is_admin;
-    let runtime_yaml =
-        mihomo::build_runtime_yaml(&profile_yaml, &settings, &mode, &addr, &secret, tun_active)?;
+    let runtime_yaml = mihomo::build_runtime_yaml(
+        &profile_yaml,
+        &settings,
+        &mode,
+        &addr,
+        &secret,
+        tun_active,
+        Some(sub_port),
+    )?;
 
     let runtime_path = runtime_config_path();
     crate::core::config::atomic_write_bytes(&runtime_path, runtime_yaml.as_bytes())?;
@@ -191,6 +217,7 @@ pub async fn reload_core_config_internal(state: &AppState) -> Result<CoreStatus,
     }
 
     let mut guard = state.inner.lock().await;
+    guard.sub_proxy_port = Some(sub_port);
     guard.last_error = if settings.enable_tun && !is_admin {
         Some("已以普通权限启动；TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string())
     } else {
@@ -487,7 +514,11 @@ pub async fn import_remote_profile(
     let proxy_port = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
-        guard.child.is_some().then_some(guard.settings.mixed_port)
+        if guard.child.is_some() {
+            guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
+        } else {
+            None
+        }
     };
     let (yaml_content, sub_info) = profile::fetch_remote_yaml(&url, proxy_port).await?;
     let mut item = profile::save_new_profile(name, "remote", Some(url), &yaml_content, sub_info)?;
@@ -553,7 +584,11 @@ pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<Prof
     let (url, proxy_port) = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
-        let port = guard.child.is_some().then_some(guard.settings.mixed_port);
+        let port = if guard.child.is_some() {
+            guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
+        } else {
+            None
+        };
         let url = guard
             .meta
             .profiles
@@ -1017,7 +1052,11 @@ pub async fn update_profile_url(
             return Err("配置不存在".to_string());
         }
         refresh_child_alive(&mut guard);
-        guard.child.is_some().then_some(guard.settings.mixed_port)
+        if guard.child.is_some() {
+            guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
+        } else {
+            None
+        }
     };
 
     let (updated_item, should_reload) = if refresh_now.unwrap_or(true) {

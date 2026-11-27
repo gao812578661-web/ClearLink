@@ -57,6 +57,66 @@ pub fn pick_free_controller_port() -> u16 {
     19090
 }
 
+pub fn pick_free_local_port(exclude: &[u16]) -> u16 {
+    for port in 19190..19290 {
+        if exclude.contains(&port) {
+            continue;
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(19190)
+}
+
+fn detect_primary_proxy_group(map: &serde_yaml::Mapping) -> String {
+    let Some(groups) = map
+        .get(&serde_yaml::Value::String("proxy-groups".to_string()))
+        .and_then(|v| v.as_sequence())
+    else {
+        return "GLOBAL".to_string();
+    };
+
+    let mut first_select: Option<String> = None;
+    for item in groups {
+        let Some(gmap) = item.as_mapping() else {
+            continue;
+        };
+        let gtype = gmap
+            .get(&serde_yaml::Value::String("type".to_string()))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if gtype != "select" {
+            continue;
+        }
+        let Some(name) = gmap
+            .get(&serde_yaml::Value::String("name".to_string()))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let low = name.to_ascii_lowercase();
+        if name.contains("节点选择")
+            || name.contains("代理")
+            || name.contains("选择")
+            || low.contains("proxy")
+        {
+            return name;
+        }
+        if first_select.is_none() {
+            first_select = Some(name);
+        }
+    }
+
+    first_select.unwrap_or_else(|| "GLOBAL".to_string())
+}
+
 fn set_yaml_key(map: &mut serde_yaml::Mapping, key: &str, val: serde_yaml::Value) {
     map.insert(serde_yaml::Value::String(key.to_string()), val);
 }
@@ -68,6 +128,7 @@ pub fn build_runtime_yaml(
     controller_addr: &str,
     secret: &str,
     tun_active: bool,
+    sub_proxy_port: Option<u16>,
 ) -> Result<String, String> {
     let mut doc: serde_yaml::Value =
         serde_yaml::from_str(profile_yaml).map_err(|e| format!("订阅 YAML 解析失败: {e}"))?;
@@ -198,6 +259,46 @@ fallback-filter:
         let dns_val: serde_yaml::Value =
             serde_yaml::from_str(&dns_yaml).map_err(|e| e.to_string())?;
         set_yaml_key(map, "dns", dns_val);
+    }
+
+    if let Some(sub_port) = sub_proxy_port {
+        let target_group = detect_primary_proxy_group(map);
+        let mut listeners = map
+            .get(&serde_yaml::Value::String("listeners".to_string()))
+            .and_then(|v| v.as_sequence())
+            .cloned()
+            .unwrap_or_default();
+        listeners.retain(|entry| {
+            entry
+                .as_mapping()
+                .and_then(|m| m.get(&serde_yaml::Value::String("name".to_string())))
+                .and_then(|v| v.as_str())
+                != Some("clearlink-sub-proxy")
+        });
+
+        let mut listener_map = serde_yaml::Mapping::new();
+        listener_map.insert(
+            serde_yaml::Value::String("name".to_string()),
+            serde_yaml::Value::String("clearlink-sub-proxy".to_string()),
+        );
+        listener_map.insert(
+            serde_yaml::Value::String("type".to_string()),
+            serde_yaml::Value::String("mixed".to_string()),
+        );
+        listener_map.insert(
+            serde_yaml::Value::String("port".to_string()),
+            serde_yaml::Value::Number(sub_port.into()),
+        );
+        listener_map.insert(
+            serde_yaml::Value::String("listen".to_string()),
+            serde_yaml::Value::String("127.0.0.1".to_string()),
+        );
+        listener_map.insert(
+            serde_yaml::Value::String("proxy".to_string()),
+            serde_yaml::Value::String(target_group),
+        );
+        listeners.push(serde_yaml::Value::Mapping(listener_map));
+        set_yaml_key(map, "listeners", serde_yaml::Value::Sequence(listeners));
     }
 
     serde_yaml::to_string(&doc).map_err(|e| format!("序列化运行时配置失败: {e}"))

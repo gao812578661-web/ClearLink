@@ -228,7 +228,7 @@ pub async fn fetch_remote_yaml(
         return Err("订阅链接必须以 http:// 或 https:// 开头".to_string());
     }
 
-    match fetch_remote_yaml_with_retry(trimmed, None, 3).await {
+    match fetch_remote_yaml_with_retry(trimmed, None, 2).await {
         Ok(res) => Ok(res),
         Err(direct_err) => {
             if let Some(port) = proxy_port {
