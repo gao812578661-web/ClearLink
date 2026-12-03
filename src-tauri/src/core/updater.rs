@@ -1,5 +1,12 @@
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
+use crate::core::config::{app_data_dir, atomic_write_bytes};
+use crate::core::mihomo::{
+    is_valid_sha256_hex, parse_checksum_text_for_asset, parse_digest_sha256, sha256_hex,
+};
 use crate::models::AppUpdateInfo;
 
 pub const REPO_OWNER: &str = "gao812578661-web";
@@ -10,6 +17,8 @@ pub const RELEASES_PAGE: &str = "https://github.com/gao812578661-web/ClearLink/r
 struct GithubReleaseAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -375,6 +384,555 @@ pub fn open_official_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub struct PreparedPortableUpdate {
+    pub version: String,
+    pub target_exe: PathBuf,
+    pub staged_exe: PathBuf,
+    pub backup_exe: PathBuf,
+}
+
+fn build_official_clients(
+    current: &str,
+    proxy_port: Option<u16>,
+) -> Result<Vec<reqwest::Client>, String> {
+    let direct_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(60))
+        .user_agent(format!("ClearLink/{current}"))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let proxied_client = proxy_port.and_then(|port| {
+        reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+            .ok()
+            .and_then(|proxy| {
+                reqwest::Client::builder()
+                    .proxy(proxy)
+                    .timeout(std::time::Duration::from_secs(60))
+                    .user_agent(format!("ClearLink/{current}"))
+                    .build()
+                    .ok()
+            })
+    });
+
+    let mut clients = Vec::with_capacity(2);
+    if let Some(pc) = proxied_client {
+        clients.push(pc);
+    }
+    clients.push(direct_client);
+    Ok(clients)
+}
+
+fn ensure_dir_writable(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(format!(
+        ".clearlink_write_probe_{}_{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let res = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map(|_| ())
+        .map_err(|e| format!("程序目录无写入权限（请将便携版放在可写目录或以管理员身份运行）: {e}"));
+    let _ = fs::remove_file(&probe);
+    res
+}
+
+fn extract_app_exe_from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 1024 {
+        return Err(format!("更新压缩包体积异常过小 ({}B)", bytes.len()));
+    }
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|e| format!("便携包 ZIP 解压失败 ({e})"))?;
+
+    let mut fallback_exe: Option<Vec<u8>> = None;
+    for i in 0..archive.len() {
+        let Ok(mut file) = archive.by_index(i) else {
+            continue;
+        };
+        if file.is_dir() {
+            continue;
+        }
+        let name_low = file.name().to_ascii_lowercase();
+        if !name_low.ends_with(".exe") {
+            continue;
+        }
+        let file_name = Path::new(&name_low)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if file_name == "mihomo.exe" {
+            continue;
+        }
+
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() || buf.len() < 1024 * 1024 || !buf.starts_with(b"MZ")
+        {
+            continue;
+        }
+
+        if file_name == "shadowrocket.exe" || file_name == "clearlink.exe" {
+            return Ok(buf);
+        }
+        if fallback_exe.is_none() {
+            fallback_exe = Some(buf);
+        }
+    }
+
+    fallback_exe.ok_or_else(|| "便携包中未找到有效的 Shadowrocket.exe 主程序".to_string())
+}
+
+fn pick_zip_portable_asset(assets: &[GithubReleaseAsset]) -> Option<&GithubReleaseAsset> {
+    assets
+        .iter()
+        .find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            low.contains("portable") && low.ends_with(".zip")
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+        })
+}
+
+async fn resolve_sha256_from_release_assets(
+    clients: &[reqwest::Client],
+    rel: &GithubRelease,
+    asset: &GithubReleaseAsset,
+) -> Option<String> {
+    if let Some(hex) = parse_digest_sha256(asset.digest.as_deref()) {
+        return Some(hex);
+    }
+
+    let checksum_assets: Vec<&GithubReleaseAsset> = rel
+        .assets
+        .iter()
+        .filter(|a| {
+            let low = a.name.to_ascii_lowercase();
+            a.name == format!("{}.sha256", asset.name)
+                || low.contains("sha256")
+                || low.contains("checksum")
+        })
+        .collect();
+
+    for c_asset in checksum_assets {
+        for client in clients {
+            if let Ok(resp) = client.get(&c_asset.browser_download_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(txt) = resp.text().await {
+                        if let Some(hex) = parse_checksum_text_for_asset(&txt, &asset.name) {
+                            return Some(hex);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Also parse sha256 from release notes if provided as `<64-hex>` near asset name
+    if let Some(ref body) = rel.body {
+        for line in body.lines() {
+            if line.contains(&asset.name) {
+                for tok in line.split(|c: char| !c.is_ascii_hexdigit()) {
+                    if is_valid_sha256_hex(tok) {
+                        return Some(tok.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+async fn resolve_portable_via_expanded_assets(
+    clients: &[reqwest::Client],
+    current: &str,
+) -> Result<(String, String, String), String> {
+    let latest_url = format!("{RELEASES_PAGE}/latest");
+    let mut errs = Vec::new();
+
+    for client in clients {
+        match client.get(&latest_url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let final_url = resp.url().to_string();
+                let Some((_, tag_part)) = final_url.split_once("/releases/tag/") else {
+                    return Err("当前尚未发布公开稳定版本".to_string());
+                };
+                let tag = tag_part
+                    .split(['?', '#', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let Some((maj, min, pat)) = parse_stable_semver(&tag) else {
+                    return Err("当前尚未发布公开稳定版本".to_string());
+                };
+                if !is_newer_stable_version(current, &tag) {
+                    return Err(format!("当前已是最新稳定版 v{current}"));
+                }
+
+                let expanded_url = format!("{RELEASES_PAGE}/expanded_assets/{tag}");
+                if let Ok(exp_resp) = client.get(&expanded_url).send().await {
+                    if exp_resp.status().is_success() {
+                        if let Ok(html) = exp_resp.text().await {
+                            for candidate_name in [
+                                "Shadowrocket-Windows-x64-Portable.zip",
+                                "ClearLink-Windows-x64-Portable.zip",
+                            ] {
+                                if let Some(pos) = html.find(candidate_name) {
+                                    let win_end = (pos + 1200).min(html.len());
+                                    let slice = &html[pos..win_end];
+                                    if let Some(sha_pos) = slice.find("sha256:") {
+                                        let hex_start = sha_pos + 7;
+                                        if hex_start + 64 <= slice.len() {
+                                            let candidate_hex = &slice[hex_start..hex_start + 64];
+                                            if is_valid_sha256_hex(candidate_hex) {
+                                                let dl_url = format!(
+                                                    "{RELEASES_PAGE}/download/{tag}/{candidate_name}"
+                                                );
+                                                return Ok((
+                                                    format!("{maj}.{min}.{pat}"),
+                                                    dl_url,
+                                                    candidate_hex.to_ascii_lowercase(),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                errs.push(format!("官方 Release {tag} 页面缺少便携包或 SHA-256 摘要"));
+            }
+            Ok(resp) => errs.push(format!("GitHub 发布页 HTTP {}", resp.status())),
+            Err(e) => errs.push(format!("请求官方发布页失败: {e}")),
+        }
+    }
+
+    Err(errs.join("; "))
+}
+
+async fn resolve_latest_portable_release(
+    clients: &[reqwest::Client],
+    current: &str,
+) -> Result<(String, String, String), String> {
+    let latest_api_url =
+        format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
+    let list_api_url =
+        format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases?per_page=30");
+
+    for client in clients {
+        if let Ok(resp) = client
+            .get(&latest_api_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(rel) = resp.json::<GithubRelease>().await {
+                    if !rel.draft && !rel.prerelease && parse_stable_semver(&rel.tag_name).is_some()
+                    {
+                        if !is_newer_stable_version(current, &rel.tag_name) {
+                            return Err(format!("当前已是最新稳定版 v{current}"));
+                        }
+                        if let Some(asset) = pick_zip_portable_asset(&rel.assets) {
+                            if let Some(sha) =
+                                resolve_sha256_from_release_assets(clients, &rel, asset).await
+                            {
+                                return Ok((
+                                    normalize_version_display(&rel.tag_name),
+                                    asset.browser_download_url.clone(),
+                                    sha,
+                                ));
+                            }
+                            return Err(format!(
+                                "官方 Release {} 资产 {} 缺少 SHA-256 摘要，已拒绝自动升级",
+                                rel.tag_name, asset.name
+                            ));
+                        }
+                        return Err(format!(
+                            "官方 Release {} 中未找到便携版 ZIP 附件",
+                            rel.tag_name
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Ok(resp) = client
+            .get(&list_api_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(releases) = resp.json::<Vec<GithubRelease>>().await {
+                    let best = releases
+                        .iter()
+                        .filter(|r| {
+                            !r.draft && !r.prerelease && parse_stable_semver(&r.tag_name).is_some()
+                        })
+                        .max_by_key(|r| parse_stable_semver(&r.tag_name).unwrap_or((0, 0, 0)));
+                    let Some(rel) = best else {
+                        return Err("当前尚未发布公开稳定版本".to_string());
+                    };
+                    if !is_newer_stable_version(current, &rel.tag_name) {
+                        return Err(format!("当前已是最新稳定版 v{current}"));
+                    }
+                    let Some(asset) = pick_zip_portable_asset(&rel.assets) else {
+                        return Err(format!(
+                            "官方 Release {} 中未找到便携版 ZIP 附件",
+                            rel.tag_name
+                        ));
+                    };
+                    let Some(sha) =
+                        resolve_sha256_from_release_assets(clients, rel, asset).await
+                    else {
+                        return Err(format!(
+                            "官方 Release {} 资产 {} 缺少 SHA-256 摘要，已拒绝自动升级",
+                            rel.tag_name, asset.name
+                        ));
+                    };
+                    return Ok((
+                        normalize_version_display(&rel.tag_name),
+                        asset.browser_download_url.clone(),
+                        sha,
+                    ));
+                }
+            }
+        }
+    }
+
+    resolve_portable_via_expanded_assets(clients, current).await
+}
+
+pub async fn prepare_portable_update(
+    proxy_port: Option<u16>,
+) -> Result<PreparedPortableUpdate, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let target_exe =
+        std::env::current_exe().map_err(|e| format!("无法定位当前程序路径: {e}"))?;
+    let exe_dir = target_exe
+        .parent()
+        .ok_or_else(|| "无法获取当前程序所在目录".to_string())?;
+    ensure_dir_writable(exe_dir)?;
+
+    let clients = build_official_clients(current, proxy_port)?;
+    let (version, dl_url, expected_sha256) =
+        resolve_latest_portable_release(&clients, current).await?;
+
+    if !is_allowed_official_url(&dl_url) {
+        return Err("更新下载地址不属于 ClearLink 官方 Release，已中止升级".to_string());
+    }
+
+    let mut dl_errors = Vec::new();
+    let mut verified_exe: Option<Vec<u8>> = None;
+
+    for client in &clients {
+        match client.get(&dl_url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) => {
+                    let actual_sha = sha256_hex(&bytes);
+                    if !actual_sha.eq_ignore_ascii_case(&expected_sha256) {
+                        dl_errors.push(format!(
+                            "SHA-256 校验失败（预期 {expected_sha256}，实际 {actual_sha}）"
+                        ));
+                        continue;
+                    }
+                    match extract_app_exe_from_zip(&bytes) {
+                        Ok(exe_bytes) => {
+                            verified_exe = Some(exe_bytes);
+                            break;
+                        }
+                        Err(e) => dl_errors.push(e),
+                    }
+                }
+                Err(e) => dl_errors.push(format!("读取下载内容失败: {e}")),
+            },
+            Ok(resp) => dl_errors.push(format!("下载失败 HTTP {}", resp.status())),
+            Err(e) => dl_errors.push(format!("下载请求异常: {e}")),
+        }
+    }
+
+    let exe_bytes = verified_exe
+        .ok_or_else(|| format!("下载或校验便携更新包失败：{}", dl_errors.join("; ")))?;
+
+    let file_name = target_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Shadowrocket.exe");
+    let staged_exe = exe_dir.join(format!("{file_name}.new"));
+    let backup_exe = exe_dir.join(format!("{file_name}.bak"));
+
+    atomic_write_bytes(&staged_exe, &exe_bytes)?;
+
+    Ok(PreparedPortableUpdate {
+        version,
+        target_exe,
+        staged_exe,
+        backup_exe,
+    })
+}
+
+pub fn cleanup_staged_update(prepared: &PreparedPortableUpdate) {
+    if prepared.staged_exe.exists() {
+        let _ = fs::remove_file(&prepared.staged_exe);
+    }
+}
+
+pub fn update_ok_marker_path() -> PathBuf {
+    app_data_dir().join(".update_ok")
+}
+
+pub fn mark_startup_healthy_and_cleanup() {
+    let marker = update_ok_marker_path();
+    let _ = atomic_write_bytes(&marker, b"ok");
+    if let Ok(exe) = std::env::current_exe() {
+        if let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str())) {
+            let bak = dir.join(format!("{name}.bak"));
+            if bak.exists() {
+                let _ = fs::remove_file(bak);
+            }
+            let staged = dir.join(format!("{name}.new"));
+            if staged.exists() {
+                let _ = fs::remove_file(staged);
+            }
+        }
+    }
+}
+
+pub fn spawn_portable_updater_helper(prepared: &PreparedPortableUpdate) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let script_path = std::env::temp_dir().join(format!(
+            "clearlink_updater_{}_{}.ps1",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+
+        let script_body = r#"$ErrorActionPreference = 'Stop'
+$oldPid = [int]$env:CL_OLD_PID
+$target = $env:CL_TARGET_EXE
+$staged = $env:CL_STAGED_EXE
+$backup = $env:CL_BACKUP_EXE
+$marker = $env:CL_OK_MARKER
+$workDir = Split-Path -Parent $target
+
+try {
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {
+        Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+    }
+
+    if (Test-Path -LiteralPath $marker) {
+        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+    }
+
+    if (-not (Test-Path -LiteralPath $backup)) {
+        Copy-Item -LiteralPath $target -Destination $backup -Force
+    }
+
+    $replaced = $false
+    for ($i = 0; $i -lt 15; $i++) {
+        try {
+            Move-Item -LiteralPath $staged -Destination $target -Force
+            $replaced = $true
+            break
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    if (-not $replaced) {
+        if (Test-Path -LiteralPath $backup) {
+            Copy-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue
+        }
+        Start-Process -FilePath $target -WorkingDirectory $workDir | Out-Null
+        exit 1
+    }
+
+    $proc = Start-Process -FilePath $target -WorkingDirectory $workDir -PassThru
+    $healthy = $false
+    $startDeadline = (Get-Date).AddSeconds(12)
+    while ((Get-Date) -lt $startDeadline) {
+        if (Test-Path -LiteralPath $marker) {
+            if (-not $proc.HasExited) {
+                $healthy = $true
+                break
+            }
+        }
+        if ($proc.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+    }
+
+    if (-not $healthy) {
+        if (-not $proc.HasExited) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 300
+        }
+        if (Test-Path -LiteralPath $backup) {
+            Copy-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue
+            Start-Process -FilePath $target -WorkingDirectory $workDir | Out-Null
+        }
+        exit 1
+    }
+} finally {
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+}
+"#;
+
+        fs::write(&script_path, script_body.as_bytes())
+            .map_err(|e| format!("创建更新辅助脚本失败: {e}"))?;
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .env("CL_OLD_PID", std::process::id().to_string())
+        .env("CL_TARGET_EXE", &prepared.target_exe)
+        .env("CL_STAGED_EXE", &prepared.staged_exe)
+        .env("CL_BACKUP_EXE", &prepared.backup_exe)
+        .env("CL_OK_MARKER", update_ok_marker_path())
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+        if let Err(e) = cmd.spawn() {
+            let _ = fs::remove_file(&script_path);
+            return Err(format!("启动更新辅助进程失败: {e}"));
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = prepared;
+        return Err("当前平台暂不支持便携版自动替换".to_string());
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +978,33 @@ mod tests {
         assert!(!is_allowed_official_url(
             "https://github.com/gao812578661-web/ClearLink/releases/tag/v1.0.0\"evil"
         ));
+    }
+
+    #[test]
+    fn test_extract_app_exe_from_zip() {
+        use std::io::Write;
+
+        let mut buf = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut buf);
+            let mut zip_writer = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+
+            zip_writer.start_file("Shadowrocket/mihomo.exe", opts).unwrap();
+            let mut mihomo_dummy = vec![0u8; 1024 * 1024 + 16];
+            mihomo_dummy[0..2].copy_from_slice(b"MZ");
+            zip_writer.write_all(&mihomo_dummy).unwrap();
+
+            zip_writer.start_file("Shadowrocket/Shadowrocket.exe", opts).unwrap();
+            let mut app_dummy = vec![1u8; 1024 * 1024 + 32];
+            app_dummy[0..2].copy_from_slice(b"MZ");
+            zip_writer.write_all(&app_dummy).unwrap();
+            zip_writer.finish().unwrap();
+        }
+
+        let extracted = extract_app_exe_from_zip(&buf).unwrap();
+        assert_eq!(extracted.len(), 1024 * 1024 + 32);
+        assert!(extracted.starts_with(b"MZ"));
+        assert!(extract_app_exe_from_zip(b"too small").is_err());
     }
 }

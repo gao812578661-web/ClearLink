@@ -27,6 +27,7 @@ interface SettingsProps {
   onRelaunchAdmin: () => Promise<void>;
   onCheckUpdate: () => Promise<AppUpdateInfo>;
   onOpenReleaseUrl: (url: string) => Promise<void>;
+  onInstallUpdate: () => Promise<string>;
 }
 
 export const Settings: React.FC<SettingsProps> = ({
@@ -40,10 +41,12 @@ export const Settings: React.FC<SettingsProps> = ({
   onRelaunchAdmin,
   onCheckUpdate,
   onOpenReleaseUrl,
+  onInstallUpdate,
 }) => {
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [portInput, setPortInput] = useState<string>(settings ? String(settings.mixedPort) : "8080");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const prevSettingsRef = useRef<AppSettings | null>(settings);
@@ -316,7 +319,7 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
           <button
             type="button"
-            disabled={busy || checkingUpdate}
+            disabled={busy || checkingUpdate || installingUpdate}
             onClick={async () => {
               setCheckingUpdate(true);
               setUpdateError(null);
@@ -360,11 +363,12 @@ export const Settings: React.FC<SettingsProps> = ({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={installingUpdate}
                   onClick={() => void onOpenReleaseUrl(updateInfo.releaseUrl)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
                 >
                   <ExternalLink className="w-3 h-3" />
@@ -373,11 +377,34 @@ export const Settings: React.FC<SettingsProps> = ({
                 {updateInfo.hasUpdate && updateInfo.portableDownloadUrl && (
                   <button
                     type="button"
+                    disabled={installingUpdate}
                     onClick={() => void onOpenReleaseUrl(updateInfo.portableDownloadUrl!)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-[#007aff] hover:brightness-110 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
                   >
                     <Download className="w-3 h-3" />
                     下载便携版
+                  </button>
+                )}
+                {updateInfo.hasUpdate && (
+                  <button
+                    type="button"
+                    disabled={busy || installingUpdate}
+                    onClick={async () => {
+                      setInstallingUpdate(true);
+                      setUpdateError(null);
+                      try {
+                        await onInstallUpdate();
+                      } catch (err) {
+                        setUpdateError(String(err));
+                      } finally {
+                        setInstallingUpdate(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-[#007aff] hover:brightness-110 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${installingUpdate ? "animate-spin" : ""}`} />
+                    {installingUpdate ? "正在校验并升级..." : "一键升级"}
                   </button>
                 )}
               </div>

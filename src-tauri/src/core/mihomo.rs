@@ -357,7 +357,7 @@ pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Resul
     Err("mihomo 内核启动超时，未能连接到本地控制端口".to_string())
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -453,11 +453,11 @@ struct GithubReleaseAsset {
     digest: Option<String>,
 }
 
-fn is_valid_sha256_hex(s: &str) -> bool {
+pub(crate) fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn parse_digest_sha256(digest: Option<&str>) -> Option<String> {
+pub(crate) fn parse_digest_sha256(digest: Option<&str>) -> Option<String> {
     let raw = digest?.trim();
     let hex = raw
         .strip_prefix("sha256:")
@@ -471,7 +471,7 @@ fn parse_digest_sha256(digest: Option<&str>) -> Option<String> {
     }
 }
 
-fn parse_checksum_text_for_asset(text: &str, asset_name: &str) -> Option<String> {
+pub(crate) fn parse_checksum_text_for_asset(text: &str, asset_name: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {

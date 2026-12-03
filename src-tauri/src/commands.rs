@@ -1500,3 +1500,56 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateInf
 pub async fn open_release_url(url: String) -> Result<(), String> {
     updater::open_official_url(&url)
 }
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (was_running, proxy_port, mixed_port) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let running = guard.child.is_some();
+        let port = if running {
+            guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
+        } else {
+            None
+        };
+        (running, port, guard.settings.mixed_port)
+    };
+
+    // 1. Download, verify SHA-256, check writable dir, and stage new EXE before stopping anything
+    let prepared = updater::prepare_portable_update(proxy_port).await?;
+
+    // 2. Stop mihomo core and explicitly restore Windows system proxy before exit
+    let _ = stop_core_only(&state).await;
+    if let Err(err) = sysproxy::restore_system_proxy_if_owned(mixed_port) {
+        updater::cleanup_staged_update(&prepared);
+        if was_running {
+            let _ = start_core_internal(&state).await;
+            crate::sync_tray_menu(&app, &state).await;
+        }
+        return Err(format!("还原系统代理失败，已中止升级以避免断网: {err}"));
+    }
+
+    // 3. Mark exiting, spawn hidden helper script, and exit gracefully
+    state.exiting.store(true, Ordering::SeqCst);
+    if let Err(err) = updater::spawn_portable_updater_helper(&prepared) {
+        state.exiting.store(false, Ordering::SeqCst);
+        updater::cleanup_staged_update(&prepared);
+        if was_running {
+            let _ = start_core_internal(&state).await;
+            crate::sync_tray_menu(&app, &state).await;
+        }
+        return Err(err);
+    }
+
+    let version = prepared.version.clone();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        app_handle.exit(0);
+    });
+
+    Ok(version)
+}

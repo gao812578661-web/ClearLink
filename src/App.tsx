@@ -808,6 +808,11 @@ export const App: React.FC = () => {
                   await api.openReleaseUrl(url);
                 })
               }
+              onInstallUpdate={async () => {
+                const ver = await api.installAppUpdate();
+                showToast(`v${ver} 校验通过，正在安全退出并自动升级重启...`);
+                return ver;
+              }}
             />
           )}
 
