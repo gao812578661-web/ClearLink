@@ -1,0 +1,49 @@
+name: ClearLink v1.0.1 Windows build
+
+on:
+  push:
+    branches: [ci/clearlink-v1.0.1-build]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7931c39dec12091a28f6d7e6e7b83ed47db740f6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Build and test Windows x64 executable
+        working-directory: src-tauri
+        run: |
+          rustup run stable cargo build --release --features tauri/custom-protocol --bin clearlink
+          rustup run stable cargo test --features tauri/custom-protocol --lib
+      - name: Package Windows x64 portable release
+        shell: pwsh
+        run: |
+          $exe = Get-Item src-tauri/target/release/clearlink.exe
+          if ($exe.VersionInfo.ProductVersion -ne '1.0.1') {
+            throw "Unexpected executable version $($exe.VersionInfo.ProductVersion)"
+          }
+          $destination = New-Item -ItemType Directory -Path release-out
+          $payload = New-Item -ItemType Directory -Path portable-payload
+          Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $payload.FullName Shadowrocket.exe)
+          $zip = Join-Path $destination.FullName ClearLink-v1.0.1-windows-x64-portable.zip
+          Compress-Archive -LiteralPath (Join-Path $payload.FullName Shadowrocket.exe) -DestinationPath $zip
+          Get-FileHash -LiteralPath $zip -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clearlink-v1.0.1-windows-x64-portable
+          path: release-out/ClearLink-v1.0.1-windows-x64-portable.zip
+          if-no-files-found: error
+          compression-level: 0
