@@ -1121,19 +1121,19 @@ pub async fn save_settings(
         if sysproxy_was_on {
             if probe_local_port_ready(settings.mixed_port).await {
                 if let Err(err) = sysproxy::enable_system_proxy(settings.mixed_port) {
-                    let _ = sysproxy::restore_system_proxy_if_owned(old_settings.mixed_port);
                     crate::apply_theme_icons(&app, &settings.theme);
                     crate::sync_tray_menu(&app, &state).await;
-                    return Err(format!(
-                        "设置已生效，但切换系统代理到新端口失败，已按原备份还原系统代理: {err}"
-                    ));
+                    return Err(format!("设置已生效，但切换系统代理到新端口失败：{err}"));
                 }
             } else {
-                let _ = sysproxy::restore_system_proxy_if_owned(old_settings.mixed_port);
+                let restore_note = match sysproxy::restore_system_proxy_if_owned(old_settings.mixed_port) {
+                    Ok(()) => "已还原系统代理以避免断网".to_string(),
+                    Err(re) => format!("还原系统代理失败（{re}），请手动检查系统代理设置"),
+                };
                 crate::apply_theme_icons(&app, &settings.theme);
                 crate::sync_tray_menu(&app, &state).await;
                 return Err(format!(
-                    "内核已重启，但新端口 127.0.0.1:{} 未就绪，已还原系统代理以避免断网",
+                    "内核已重启，但新端口 127.0.0.1:{} 未就绪，{restore_note}",
                     settings.mixed_port
                 ));
             }

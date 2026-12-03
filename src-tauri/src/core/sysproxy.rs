@@ -36,6 +36,38 @@ mod platform {
         is_system_proxy_server_active(&format!("127.0.0.1:{port}"))
     }
 
+    fn delete_value_allow_missing(key: &RegKey, name: &str) -> Result<(), String> {
+        match key.delete_value(name) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("删除 {name} 失败: {e}")),
+        }
+    }
+
+    fn apply_backup_to_registry(key: &RegKey, backup: &SysProxyBackup) -> Result<(), String> {
+        if backup.active {
+            key.set_value("ProxyEnable", &backup.prev_enable)
+                .map_err(|e| format!("还原 ProxyEnable 失败: {e}"))?;
+            match backup.prev_server {
+                Some(ref s) => key
+                    .set_value("ProxyServer", s)
+                    .map_err(|e| format!("还原 ProxyServer 失败: {e}"))?,
+                None => delete_value_allow_missing(key, "ProxyServer")?,
+            }
+            match backup.prev_override {
+                Some(ref s) => key
+                    .set_value("ProxyOverride", s)
+                    .map_err(|e| format!("还原 ProxyOverride 失败: {e}"))?,
+                None => delete_value_allow_missing(key, "ProxyOverride")?,
+            }
+        } else {
+            key.set_value("ProxyEnable", &0u32)
+                .map_err(|e| format!("关闭 ProxyEnable 失败: {e}"))?;
+        }
+        notify_wininet();
+        Ok(())
+    }
+
     pub fn enable_system_proxy(port: u16) -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu
@@ -58,19 +90,34 @@ mod platform {
             save_sysproxy_backup(&backup)?;
         }
 
-        key.set_value("ProxyEnable", &1u32)
-            .map_err(|e| format!("写入 ProxyEnable 失败: {e}"))?;
-        key.set_value("ProxyServer", &target_server)
-            .map_err(|e| format!("写入 ProxyServer 失败: {e}"))?;
-        key.set_value("ProxyOverride", &DEFAULT_BYPASS)
-            .map_err(|e| format!("写入 ProxyOverride 失败: {e}"))?;
+        let write_res: Result<(), String> = (|| {
+            key.set_value("ProxyOverride", &DEFAULT_BYPASS)
+                .map_err(|e| format!("写入 ProxyOverride 失败: {e}"))?;
+            key.set_value("ProxyServer", &target_server)
+                .map_err(|e| format!("写入 ProxyServer 失败: {e}"))?;
+            key.set_value("ProxyEnable", &1u32)
+                .map_err(|e| format!("写入 ProxyEnable 失败: {e}"))?;
+            notify_wininet();
 
-        notify_wininet();
+            if backup.owned_server.as_deref() != Some(target_server.as_str()) {
+                backup.owned_server = Some(target_server.clone());
+                save_sysproxy_backup(&backup)?;
+            }
+            Ok(())
+        })();
 
-        if backup.owned_server.as_deref() != Some(target_server.as_str()) {
-            backup.owned_server = Some(target_server);
-            save_sysproxy_backup(&backup)?;
+        if let Err(err) = write_res {
+            return match apply_backup_to_registry(&key, &backup) {
+                Ok(()) => {
+                    let _ = save_sysproxy_backup(&SysProxyBackup::default());
+                    Err(format!("{err}；已自动还原原系统代理"))
+                }
+                Err(rb_err) => Err(format!(
+                    "{err}；尝试还原原系统代理也失败（{rb_err}），已保留原备份"
+                )),
+            };
         }
+
         Ok(())
     }
 
@@ -81,31 +128,10 @@ mod platform {
             .create_subkey(INTERNET_SETTINGS_KEY)
             .map_err(|e| format!("打开系统代理注册表失败: {e}"))?;
 
+        apply_backup_to_registry(&key, &backup)?;
         if backup.active {
-            key.set_value("ProxyEnable", &backup.prev_enable)
-                .map_err(|e| format!("还原 ProxyEnable 失败: {e}"))?;
-            match backup.prev_server {
-                Some(ref s) => {
-                    let _ = key.set_value("ProxyServer", s);
-                }
-                None => {
-                    let _ = key.delete_value("ProxyServer");
-                }
-            }
-            match backup.prev_override {
-                Some(ref s) => {
-                    let _ = key.set_value("ProxyOverride", s);
-                }
-                None => {
-                    let _ = key.delete_value("ProxyOverride");
-                }
-            }
             save_sysproxy_backup(&SysProxyBackup::default())?;
-        } else {
-            let _ = key.set_value("ProxyEnable", &0u32);
         }
-
-        notify_wininet();
         Ok(())
     }
 }
