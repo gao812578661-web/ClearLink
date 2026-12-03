@@ -22,14 +22,18 @@ mod platform {
         }
     }
 
-    pub fn is_system_proxy_enabled(port: u16) -> bool {
+    pub fn is_system_proxy_server_active(expected_server: &str) -> bool {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let Ok(key) = hkcu.open_subkey_with_flags(INTERNET_SETTINGS_KEY, KEY_READ) else {
             return false;
         };
         let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
         let server: String = key.get_value("ProxyServer").unwrap_or_default();
-        enabled == 1 && server == format!("127.0.0.1:{port}")
+        enabled == 1 && server == expected_server
+    }
+
+    pub fn is_system_proxy_enabled(port: u16) -> bool {
+        is_system_proxy_server_active(&format!("127.0.0.1:{port}"))
     }
 
     pub fn enable_system_proxy(port: u16) -> Result<(), String> {
@@ -38,6 +42,7 @@ mod platform {
             .create_subkey(INTERNET_SETTINGS_KEY)
             .map_err(|e| format!("打开系统代理注册表失败: {e}"))?;
 
+        let target_server = format!("127.0.0.1:{port}");
         let mut backup = load_sysproxy_backup();
         if !backup.active {
             let prev_enable: u32 = key.get_value("ProxyEnable").unwrap_or(0);
@@ -48,13 +53,17 @@ mod platform {
                 prev_enable,
                 prev_server,
                 prev_override,
+                owned_server: Some(target_server.clone()),
             };
+            save_sysproxy_backup(&backup)?;
+        } else if backup.owned_server.as_deref() != Some(target_server.as_str()) {
+            backup.owned_server = Some(target_server.clone());
             save_sysproxy_backup(&backup)?;
         }
 
         key.set_value("ProxyEnable", &1u32)
             .map_err(|e| format!("写入 ProxyEnable 失败: {e}"))?;
-        key.set_value("ProxyServer", &format!("127.0.0.1:{port}"))
+        key.set_value("ProxyServer", &target_server)
             .map_err(|e| format!("写入 ProxyServer 失败: {e}"))?;
         key.set_value("ProxyOverride", &DEFAULT_BYPASS)
             .map_err(|e| format!("写入 ProxyOverride 失败: {e}"))?;
@@ -103,13 +112,19 @@ mod platform {
 mod platform {
     use super::*;
 
+    pub fn is_system_proxy_server_active(expected_server: &str) -> bool {
+        let b = load_sysproxy_backup();
+        b.active && b.owned_server.as_deref() == Some(expected_server)
+    }
+
     pub fn is_system_proxy_enabled(_port: u16) -> bool {
         load_sysproxy_backup().active
     }
 
-    pub fn enable_system_proxy(_port: u16) -> Result<(), String> {
+    pub fn enable_system_proxy(port: u16) -> Result<(), String> {
         let mut b = load_sysproxy_backup();
         b.active = true;
+        b.owned_server = Some(format!("127.0.0.1:{port}"));
         save_sysproxy_backup(&b)
     }
 
@@ -118,12 +133,20 @@ mod platform {
     }
 }
 
-pub use platform::{enable_system_proxy, is_system_proxy_enabled, restore_system_proxy};
+pub use platform::{
+    enable_system_proxy, is_system_proxy_enabled, is_system_proxy_server_active,
+    restore_system_proxy,
+};
 
 pub fn restore_system_proxy_if_owned(port: u16) -> Result<(), String> {
-    if is_system_proxy_enabled(port) {
+    let backup = load_sysproxy_backup();
+    let owned_active = match backup.owned_server.as_deref() {
+        Some(owned) => is_system_proxy_server_active(owned) || is_system_proxy_enabled(port),
+        None => is_system_proxy_enabled(port),
+    };
+    if owned_active {
         restore_system_proxy()?;
-    } else if load_sysproxy_backup().active {
+    } else if backup.active {
         save_sysproxy_backup(&SysProxyBackup::default())?;
     }
     Ok(())

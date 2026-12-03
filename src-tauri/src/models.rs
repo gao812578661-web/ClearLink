@@ -273,4 +273,6 @@ pub struct SysProxyBackup {
     pub prev_enable: u32,
     pub prev_server: Option<String>,
     pub prev_override: Option<String>,
+    #[serde(default)]
+    pub owned_server: Option<String>,
 }

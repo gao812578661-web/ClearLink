@@ -432,7 +432,12 @@ pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result
 
     if was_running {
         if let Err(err) = start_core_once(&state).await {
-            if has_backup {
+            let started_managed = {
+                let guard = state.inner.lock().await;
+                mihomo::resolve_core_path(&guard.settings).as_deref()
+                    == Some(mihomo::managed_core_path().as_path())
+            };
+            if has_backup && started_managed {
                 let rollback_msg = match mihomo::restore_core_backup() {
                     Ok(()) => match start_core_once(&state).await {
                         Ok(_) => "已自动回退并恢复旧内核运行".to_string(),
@@ -989,21 +994,26 @@ pub async fn delete_profile(
         }
     }
 
-    {
+    let need_stop_after_delete = {
         let mut guard = state.inner.lock().await;
         guard.meta.profiles.retain(|p| p.id != id);
         if was_active {
-            guard.meta.active_profile_id = fallback_id
+            let next_active = fallback_id
                 .as_ref()
                 .filter(|fid| guard.meta.profiles.iter().any(|p| &p.id == *fid))
-                .cloned()
-                .or_else(|| guard.meta.profiles.first().map(|p| p.id.clone()));
+                .cloned();
+            guard.meta.active_profile_id = if was_running {
+                next_active
+            } else {
+                next_active.or_else(|| guard.meta.profiles.first().map(|p| p.id.clone()))
+            };
         }
         save_meta(&guard.meta)?;
-    }
+        was_active && was_running && guard.meta.active_profile_id.is_none()
+    };
     profile::delete_profile_file(&id);
 
-    if was_active && was_running && fallback_id.is_none() {
+    if need_stop_after_delete {
         let _ = stop_core_internal(&state).await;
     }
 
@@ -1404,6 +1414,7 @@ pub async fn update_profile_url(
         save_meta(&guard.meta)?;
         cloned
     } else {
+        let _op_guard = state.profile_op_lock.lock().await;
         let mut guard = state.inner.lock().await;
         let item = guard
             .meta
