@@ -86,6 +86,7 @@ mod platform {
                 prev_server,
                 prev_override,
                 owned_server: None,
+                pending_server: None,
             };
             save_sysproxy_backup(&backup)?;
         }
@@ -99,8 +100,11 @@ mod platform {
                 .map_err(|e| format!("写入 ProxyEnable 失败: {e}"))?;
             notify_wininet();
 
-            if backup.owned_server.as_deref() != Some(target_server.as_str()) {
+            if backup.owned_server.as_deref() != Some(target_server.as_str())
+                || backup.pending_server.is_some()
+            {
                 backup.owned_server = Some(target_server.clone());
+                backup.pending_server = None;
                 save_sysproxy_backup(&backup)?;
             }
             Ok(())
@@ -112,9 +116,13 @@ mod platform {
                     let _ = save_sysproxy_backup(&SysProxyBackup::default());
                     Err(format!("{err}；已自动还原原系统代理"))
                 }
-                Err(rb_err) => Err(format!(
-                    "{err}；尝试还原原系统代理也失败（{rb_err}），已保留原备份"
-                )),
+                Err(rb_err) => {
+                    backup.pending_server = Some(target_server);
+                    let _ = save_sysproxy_backup(&backup);
+                    Err(format!(
+                        "{err}；尝试还原原系统代理也失败（{rb_err}），已保留原备份与待恢复记录"
+                    ))
+                }
             };
         }
 
@@ -153,6 +161,7 @@ mod platform {
         let mut b = load_sysproxy_backup();
         b.active = true;
         b.owned_server = Some(format!("127.0.0.1:{port}"));
+        b.pending_server = None;
         save_sysproxy_backup(&b)
     }
 
@@ -166,16 +175,28 @@ pub use platform::{
     restore_system_proxy,
 };
 
-pub fn restore_system_proxy_if_owned(port: u16) -> Result<(), String> {
+pub fn restore_system_proxy_if_owned(port: u16) -> Result<bool, String> {
     let backup = load_sysproxy_backup();
-    let owned_active = match backup.owned_server.as_deref() {
-        Some(owned) => is_system_proxy_server_active(owned),
-        None => is_system_proxy_enabled(port),
+    let owned_active = if backup.owned_server.is_some() || backup.pending_server.is_some() {
+        backup
+            .owned_server
+            .as_deref()
+            .is_some_and(is_system_proxy_server_active)
+            || backup
+                .pending_server
+                .as_deref()
+                .is_some_and(is_system_proxy_server_active)
+    } else {
+        is_system_proxy_enabled(port)
     };
+
     if owned_active {
         restore_system_proxy()?;
-    } else if backup.active {
-        save_sysproxy_backup(&SysProxyBackup::default())?;
+        Ok(true)
+    } else {
+        if backup.active {
+            save_sysproxy_backup(&SysProxyBackup::default())?;
+        }
+        Ok(false)
     }
-    Ok(())
 }

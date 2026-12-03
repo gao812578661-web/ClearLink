@@ -489,7 +489,7 @@ pub async fn toggle_system_proxy_internal(
         }
         sysproxy::enable_system_proxy(mixed_port)?;
     } else {
-        sysproxy::restore_system_proxy_if_owned(mixed_port)?;
+        let _ = sysproxy::restore_system_proxy_if_owned(mixed_port)?;
     }
 
     let mut guard = state.inner.lock().await;
@@ -1127,7 +1127,8 @@ pub async fn save_settings(
                 }
             } else {
                 let restore_note = match sysproxy::restore_system_proxy_if_owned(old_settings.mixed_port) {
-                    Ok(()) => "已还原系统代理以避免断网".to_string(),
+                    Ok(true) => "已还原原系统代理以避免断网".to_string(),
+                    Ok(false) => "检测到系统代理已由其他程序接管或未启用，未修改系统代理".to_string(),
                     Err(re) => format!("还原系统代理失败（{re}），请手动检查系统代理设置"),
                 };
                 crate::apply_theme_icons(&app, &settings.theme);
