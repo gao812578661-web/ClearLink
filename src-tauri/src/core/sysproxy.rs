@@ -53,11 +53,8 @@ mod platform {
                 prev_enable,
                 prev_server,
                 prev_override,
-                owned_server: Some(target_server.clone()),
+                owned_server: None,
             };
-            save_sysproxy_backup(&backup)?;
-        } else if backup.owned_server.as_deref() != Some(target_server.as_str()) {
-            backup.owned_server = Some(target_server.clone());
             save_sysproxy_backup(&backup)?;
         }
 
@@ -69,6 +66,11 @@ mod platform {
             .map_err(|e| format!("写入 ProxyOverride 失败: {e}"))?;
 
         notify_wininet();
+
+        if backup.owned_server.as_deref() != Some(target_server.as_str()) {
+            backup.owned_server = Some(target_server);
+            save_sysproxy_backup(&backup)?;
+        }
         Ok(())
     }
 
@@ -141,7 +143,7 @@ pub use platform::{
 pub fn restore_system_proxy_if_owned(port: u16) -> Result<(), String> {
     let backup = load_sysproxy_backup();
     let owned_active = match backup.owned_server.as_deref() {
-        Some(owned) => is_system_proxy_server_active(owned) || is_system_proxy_enabled(port),
+        Some(owned) => is_system_proxy_server_active(owned),
         None => is_system_proxy_enabled(port),
     };
     if owned_active {
