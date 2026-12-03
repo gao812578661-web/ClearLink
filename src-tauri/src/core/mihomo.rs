@@ -816,6 +816,10 @@ pub async fn fetch_official_core_bytes(proxy_port: Option<u16>) -> Result<(Strin
     ))
 }
 
+pub fn managed_core_path() -> PathBuf {
+    bin_dir().join(CORE_BIN_NAME)
+}
+
 pub fn core_backup_path() -> PathBuf {
     bin_dir().join(format!("{CORE_BIN_NAME}.bak"))
 }
@@ -824,12 +828,13 @@ pub fn has_core_backup() -> bool {
     core_backup_path().is_file()
 }
 
-pub fn is_managed_core(settings: &AppSettings) -> bool {
-    settings.custom_core_path.trim().is_empty() && bin_dir().join(CORE_BIN_NAME).is_file()
-}
-
 pub fn backup_installed_core() -> Result<bool, String> {
-    let target_path = bin_dir().join(CORE_BIN_NAME);
+    let bak = core_backup_path();
+    if bak.is_file() {
+        // Keep the existing unverified backup (last known good binary) across consecutive offline updates
+        return Ok(true);
+    }
+    let target_path = managed_core_path();
     if !target_path.is_file() {
         return Ok(false);
     }
@@ -837,7 +842,7 @@ pub fn backup_installed_core() -> Result<bool, String> {
     if bytes.len() < 1024 * 512 {
         return Ok(false);
     }
-    atomic_write_bytes(&core_backup_path(), &bytes)?;
+    atomic_write_bytes(&bak, &bytes)?;
     Ok(true)
 }
 

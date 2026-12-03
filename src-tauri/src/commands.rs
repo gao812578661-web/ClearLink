@@ -186,7 +186,7 @@ async fn start_core_once(state: &AppState) -> Result<CoreStatus, String> {
 
     match mihomo::wait_controller_ready(&addr, &secret).await {
         Ok(ver) => {
-            if settings.custom_core_path.trim().is_empty() {
+            if core_path == mihomo::managed_core_path() {
                 mihomo::cleanup_core_backup();
             }
             let status = {
@@ -224,7 +224,8 @@ pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String>
             let (use_managed, mixed_port) = {
                 let guard = state.inner.lock().await;
                 (
-                    guard.settings.custom_core_path.trim().is_empty(),
+                    mihomo::resolve_core_path(&guard.settings).as_deref()
+                        == Some(mihomo::managed_core_path().as_path()),
                     guard.settings.mixed_port,
                 )
             };
@@ -452,7 +453,6 @@ pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result
             crate::sync_tray_menu(&app, &state).await;
             return Err(format!("内核已更新至 {tag}，但重新启动失败: {err}"));
         }
-        mihomo::cleanup_core_backup();
     } else {
         // Keep mihomo.exe.bak until first successful start_core_internal
         let mut guard = state.inner.lock().await;
@@ -800,8 +800,10 @@ pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<Prof
         Err(e) => {
             let mut guard = state.inner.lock().await;
             if let Some(item) = guard.meta.profiles.iter_mut().find(|p| p.id == id) {
-                item.last_error = Some(e.clone());
-                let _ = save_meta(&guard.meta);
+                if item.url.as_deref() == Some(url.as_str()) {
+                    item.last_error = Some(e.clone());
+                    let _ = save_meta(&guard.meta);
+                }
             }
             return Err(e);
         }
@@ -809,19 +811,40 @@ pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<Prof
 
     let _op_guard = state.profile_op_lock.lock().await;
 
+    {
+        let guard = state.inner.lock().await;
+        let item = guard
+            .meta
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置已被删除".to_string())?;
+        if item.url.as_deref() != Some(url.as_str()) {
+            return Err("订阅链接已变更，已放弃过期刷新结果".to_string());
+        }
+    }
+
     if let Err(e) = profile::validate_clash_yaml(&content) {
         let mut guard = state.inner.lock().await;
         if let Some(item) = guard.meta.profiles.iter_mut().find(|p| p.id == id) {
-            item.last_error = Some(e.clone());
-            let _ = save_meta(&guard.meta);
+            if item.url.as_deref() == Some(url.as_str()) {
+                item.last_error = Some(e.clone());
+                let _ = save_meta(&guard.meta);
+            }
         }
         return Err(e);
     }
 
     let should_reload = {
         let mut guard = state.inner.lock().await;
-        if !guard.meta.profiles.iter().any(|p| p.id == id) {
-            return Err("配置已被删除".to_string());
+        let item = guard
+            .meta
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| "配置已被删除".to_string())?;
+        if item.url.as_deref() != Some(url.as_str()) {
+            return Err("订阅链接已变更，已放弃过期刷新结果".to_string());
         }
         refresh_child_alive(&mut guard);
         guard.meta.active_profile_id.as_deref() == Some(id) && guard.child.is_some()
@@ -831,8 +854,10 @@ pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<Prof
         if let Err(e) = validate_and_reload_candidate_yaml(state, &content).await {
             let mut guard = state.inner.lock().await;
             if let Some(item) = guard.meta.profiles.iter_mut().find(|p| p.id == id) {
-                item.last_error = Some(format!("内核重载校验失败，已保留原订阅: {e}"));
-                let _ = save_meta(&guard.meta);
+                if item.url.as_deref() == Some(url.as_str()) {
+                    item.last_error = Some(format!("内核重载校验失败，已保留原订阅: {e}"));
+                    let _ = save_meta(&guard.meta);
+                }
             }
             return Err(format!("内核拒绝新订阅配置，已保留原配置: {e}"));
         }
@@ -845,6 +870,9 @@ pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<Prof
         .iter_mut()
         .find(|p| p.id == id)
         .ok_or_else(|| "配置已被删除".to_string())?;
+    if item.url.as_deref() != Some(url.as_str()) {
+        return Err("订阅链接已变更，已放弃过期刷新结果".to_string());
+    }
     if let Err(e) = profile::update_existing_profile_file(item, &content, sub_info) {
         item.last_error = Some(e.clone());
         let _ = save_meta(&guard.meta);
@@ -965,7 +993,11 @@ pub async fn delete_profile(
         let mut guard = state.inner.lock().await;
         guard.meta.profiles.retain(|p| p.id != id);
         if was_active {
-            guard.meta.active_profile_id = guard.meta.profiles.first().map(|p| p.id.clone());
+            guard.meta.active_profile_id = fallback_id
+                .as_ref()
+                .filter(|fid| guard.meta.profiles.iter().any(|p| &p.id == *fid))
+                .cloned()
+                .or_else(|| guard.meta.profiles.first().map(|p| p.id.clone()));
         }
         save_meta(&guard.meta)?;
     }

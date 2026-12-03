@@ -121,8 +121,10 @@ mod platform {
 pub use platform::{enable_system_proxy, is_system_proxy_enabled, restore_system_proxy};
 
 pub fn restore_system_proxy_if_owned(port: u16) -> Result<(), String> {
-    if load_sysproxy_backup().active || is_system_proxy_enabled(port) {
+    if is_system_proxy_enabled(port) {
         restore_system_proxy()?;
+    } else if load_sysproxy_backup().active {
+        save_sysproxy_backup(&SysProxyBackup::default())?;
     }
     Ok(())
 }
