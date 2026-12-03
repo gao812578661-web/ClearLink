@@ -81,6 +81,14 @@ fn pick_portable_asset(assets: &[GithubReleaseAsset]) -> Option<(&str, &str)> {
         .map(|a| (a.name.as_str(), a.browser_download_url.as_str()))
 }
 
+pub fn is_allowed_official_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'') {
+        return false;
+    }
+    trimmed == RELEASES_PAGE || trimmed.starts_with(&format!("{RELEASES_PAGE}/"))
+}
+
 fn build_update_info_from_release(current: &str, rel: &GithubRelease) -> AppUpdateInfo {
     let latest_clean = normalize_version_display(&rel.tag_name);
     let has_update = is_newer_stable_version(current, &rel.tag_name);
@@ -91,7 +99,7 @@ fn build_update_info_from_release(current: &str, rel: &GithubRelease) -> AppUpda
     let release_url = rel
         .html_url
         .clone()
-        .filter(|u| u.starts_with(RELEASES_PAGE))
+        .filter(|u| is_allowed_official_url(u))
         .unwrap_or_else(|| format!("{RELEASES_PAGE}/tag/{}", rel.tag_name.trim()));
 
     let message = if has_update {
@@ -231,13 +239,37 @@ pub async fn check_app_update(proxy_port: Option<u16>) -> Result<AppUpdateInfo, 
     }
     clients.push(&direct_client);
 
-    let api_url =
-        format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases?per_page=10");
+    let latest_api_url =
+        format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest");
+    let list_api_url =
+        format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases?per_page=30");
     let mut api_errors = Vec::new();
 
     for client in &clients {
         match client
-            .get(&api_url)
+            .get(&latest_api_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.json::<GithubRelease>().await {
+                Ok(rel)
+                    if !rel.draft
+                        && !rel.prerelease
+                        && parse_stable_semver(&rel.tag_name).is_some() =>
+                {
+                    return Ok(build_update_info_from_release(current, &rel));
+                }
+                Ok(_) => {}
+                Err(e) => api_errors.push(format!("解析最新 Release 元数据失败: {e}")),
+            },
+            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {}
+            Ok(resp) => api_errors.push(format!("GitHub Latest API HTTP {}", resp.status())),
+            Err(e) => api_errors.push(format!("GitHub Latest API 请求失败: {e}")),
+        }
+
+        match client
+            .get(&list_api_url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
@@ -296,10 +328,7 @@ pub async fn check_app_update(proxy_port: Option<u16>) -> Result<AppUpdateInfo, 
 
 pub fn open_official_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
-    let allowed_prefix = format!("https://github.com/{REPO_OWNER}/{REPO_NAME}");
-    if !trimmed.starts_with(&allowed_prefix)
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
-    {
+    if !is_allowed_official_url(trimmed) {
         return Err("仅允许打开 ClearLink 官方 GitHub 发布链接".to_string());
     }
 
@@ -369,5 +398,27 @@ mod tests {
         assert!(!is_newer_stable_version("0.1.0", "v0.1.0"));
         assert!(!is_newer_stable_version("0.1.0", "v0.0.9"));
         assert!(!is_newer_stable_version("0.1.0", "v1.0.0-alpha.1"));
+    }
+
+    #[test]
+    fn test_is_allowed_official_url() {
+        assert!(is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink/releases"
+        ));
+        assert!(is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink/releases/tag/v1.0.0"
+        ));
+        assert!(is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink/releases/download/v1.0.0/Shadowrocket.zip"
+        ));
+        assert!(!is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink-fake/releases"
+        ));
+        assert!(!is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink"
+        ));
+        assert!(!is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink/releases/tag/v1.0.0\"evil"
+        ));
     }
 }

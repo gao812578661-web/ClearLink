@@ -747,7 +747,7 @@ pub async fn fetch_official_core_bytes(proxy_port: Option<u16>) -> Result<(Strin
     let direct_client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(120))
-        .user_agent("ClearLink/0.1.0")
+        .user_agent(concat!("ClearLink/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -758,7 +758,7 @@ pub async fn fetch_official_core_bytes(proxy_port: Option<u16>) -> Result<(Strin
                 reqwest::Client::builder()
                     .proxy(proxy)
                     .timeout(std::time::Duration::from_secs(90))
-                    .user_agent("ClearLink/0.1.0")
+                    .user_agent(concat!("ClearLink/", env!("CARGO_PKG_VERSION")))
                     .build()
                     .ok()
             })

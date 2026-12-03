@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { AppSettings, AppUpdateInfo, CoreStatus, ThemeMode } from "../types";
+import pkg from "../../package.json";
 
 interface SettingsProps {
   settings: AppSettings | null;
@@ -310,7 +311,7 @@ export const Settings: React.FC<SettingsProps> = ({
               <h3 className="text-[14px] font-semibold">应用版本与更新</h3>
             </div>
             <p className="text-[11px] mt-0.5" style={{ color: "var(--text-tertiary)" }}>
-              当前版本：v{updateInfo?.currentVersion ?? "0.1.0"} · 仅检查 GitHub 公开稳定版本
+              当前版本：v{updateInfo?.currentVersion ?? pkg.version} · 仅检查 GitHub 公开稳定版本
             </p>
           </div>
           <button
