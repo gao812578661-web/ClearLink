@@ -41,6 +41,7 @@ import { MacSelect } from "../components/MacSelect";
 interface DashboardProps {
   status: CoreStatus | null;
   stream: ClashConnectionsStream;
+  coreMemory?: number;
   speedHistory: { up: number; down: number }[];
   latestPurity: PurityReport | null;
   proxies: ProxiesPayload | null;
@@ -67,6 +68,7 @@ interface DashboardProps {
 export const Dashboard: React.FC<DashboardProps> = ({
   status,
   stream,
+  coreMemory,
   speedHistory,
   latestPurity,
   proxies,
@@ -727,7 +729,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <span>累计下载：{formatBytes(stream.downloadTotal)}</span>
             <span>累计上传：{formatBytes(stream.uploadTotal)}</span>
             <span>活跃连接：{stream.connections.length} 条</span>
-            <span>内核内存：{stream.memory ? formatBytes(stream.memory) : "-"}</span>
+            <span>内核内存：{(coreMemory ?? stream.memory) ? formatBytes((coreMemory ?? stream.memory)!) : "-"}</span>
           </div>
         </div>
 

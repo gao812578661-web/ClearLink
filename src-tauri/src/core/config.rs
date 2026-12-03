@@ -1,6 +1,10 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::models::{AppSettings, PersistedMeta, PurityReport, SysProxyBackup};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn app_data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -56,12 +60,71 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, data).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    if path.exists() {
-        let _ = fs::remove_file(path);
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let pid = std::process::id();
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("创建临时文件失败: {e}"))?;
+        file.write_all(data)
+            .map_err(|e| format!("写入临时文件失败: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("刷新临时文件到磁盘失败: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    fs::rename(&tmp, path).map_err(|e| format!("原子替换文件失败: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let replace_res = {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        let mut src_wide: Vec<u16> = tmp.as_os_str().encode_wide().collect();
+        src_wide.push(0);
+        let mut dst_wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        dst_wide.push(0);
+
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            Err(format!(
+                "原子替换文件失败: {}",
+                std::io::Error::last_os_error()
+            ))
+        } else {
+            Ok(())
+        }
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let replace_res = fs::rename(&tmp, path).map_err(|e| format!("原子替换文件失败: {e}"));
+
+    if let Err(e) = replace_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
     Ok(())
 }
 

@@ -357,6 +357,242 @@ pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Resul
     Err("mihomo 内核启动超时，未能连接到本地控制端口".to_string())
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            let off = i * 4;
+            w[i] = u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in state {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
+}
+
+#[derive(serde::Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(serde::Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_digest_sha256(digest: Option<&str>) -> Option<String> {
+    let raw = digest?.trim();
+    let hex = raw
+        .strip_prefix("sha256:")
+        .or_else(|| raw.strip_prefix("SHA256:"))
+        .unwrap_or(raw)
+        .trim();
+    if is_valid_sha256_hex(hex) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn parse_checksum_text_for_asset(text: &str, asset_name: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if is_valid_sha256_hex(first) {
+            if let Some(rest) = parts.next() {
+                let target = rest.trim_start_matches('*');
+                if target == asset_name || target.ends_with(&format!("/{asset_name}")) {
+                    return Some(first.to_ascii_lowercase());
+                }
+            } else if text.lines().count() == 1 {
+                return Some(first.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+async fn resolve_official_release_and_digest(
+    official_clients: &[&reqwest::Client],
+) -> Result<(String, String, String, String), String> {
+    const RELEASE_API: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
+
+    let mut api_errors = Vec::new();
+    let mut release_opt: Option<(GithubRelease, usize)> = None;
+
+    for (idx, client) in official_clients.iter().enumerate() {
+        match client
+            .get(RELEASE_API)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.json::<GithubRelease>().await {
+                Ok(rel) => {
+                    release_opt = Some((rel, idx));
+                    break;
+                }
+                Err(e) => api_errors.push(format!("解析官方 Release 元数据失败: {e}")),
+            },
+            Ok(resp) => api_errors.push(format!("官方 Release API HTTP {}", resp.status())),
+            Err(e) => api_errors.push(format!("官方 Release API 请求失败: {e}")),
+        }
+    }
+
+    let (release, client_idx) = release_opt.ok_or_else(|| {
+        format!(
+            "获取官方 mihomo Release 校验信息失败（不使用未校验镜像）: {}",
+            api_errors.join("; ")
+        )
+    })?;
+
+    let tag = release.tag_name.trim().to_string();
+    if !tag.starts_with('v') || tag.len() > 32 || tag.contains('<') {
+        return Err(format!("官方 Release 版本号格式异常: {tag}"));
+    }
+
+    let preferred_names = [
+        format!("mihomo-windows-amd64-compatible-{tag}.zip"),
+        format!("mihomo-windows-amd64-v1-{tag}.zip"),
+        format!("mihomo-windows-amd64-{tag}.zip"),
+    ];
+
+    let asset = preferred_names
+        .iter()
+        .find_map(|name| release.assets.iter().find(|a| a.name == *name))
+        .ok_or_else(|| format!("官方 Release {tag} 中未找到适用的 Windows amd64 ZIP 资产"))?;
+
+    if let Some(hex) = parse_digest_sha256(asset.digest.as_deref()) {
+        return Ok((
+            tag,
+            asset.name.clone(),
+            asset.browser_download_url.clone(),
+            hex,
+        ));
+    }
+
+    // Fallback: try official checksum asset from the same release via official clients only
+    let checksum_candidates: Vec<&GithubReleaseAsset> = release
+        .assets
+        .iter()
+        .filter(|a| {
+            let low = a.name.to_ascii_lowercase();
+            a.name == format!("{}.sha256", asset.name)
+                || low.contains("sha256")
+                || low.contains("checksum")
+        })
+        .collect();
+
+    for c_asset in checksum_candidates {
+        for client in std::iter::once(&official_clients[client_idx])
+            .chain(official_clients.iter().enumerate().filter(|(i, _)| *i != client_idx).map(|(_, c)| c))
+        {
+            if let Ok(resp) = client.get(&c_asset.browser_download_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(txt) = resp.text().await {
+                        if let Some(hex) = parse_checksum_text_for_asset(&txt, &asset.name) {
+                            return Ok((
+                                tag,
+                                asset.name.clone(),
+                                asset.browser_download_url.clone(),
+                                hex,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "官方 Release {tag} 资产 {} 缺少 SHA-256 摘要，已拒绝安装未校验内核",
+        asset.name
+    ))
+}
+
 fn extract_mihomo_exe_from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() < 1024 * 512 {
         return Err(format!("响应体积过小 ({}B)", bytes.len()));
@@ -398,6 +634,15 @@ pub async fn fetch_official_core_bytes(proxy_port: Option<u16>) -> Result<(Strin
             })
     });
 
+    let mut official_clients: Vec<&reqwest::Client> = Vec::with_capacity(2);
+    if let Some(ref pc) = proxied_client {
+        official_clients.push(pc);
+    }
+    official_clients.push(&direct_client);
+
+    let (tag, _asset_name, official_url, expected_sha256) =
+        resolve_official_release_and_digest(&official_clients).await?;
+
     let mut routes: Vec<(&reqwest::Client, &str)> = Vec::with_capacity(4);
     if let Some(ref pc) = proxied_client {
         routes.push((pc, ""));
@@ -406,75 +651,75 @@ pub async fn fetch_official_core_bytes(proxy_port: Option<u16>) -> Result<(Strin
     routes.push((&direct_client, "https://gh-proxy.com/"));
     routes.push((&direct_client, ""));
 
-    const VERSION_TARGET: &str =
-        "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt";
-
-    let mut tag: Option<String> = None;
-    let mut ver_errors = Vec::new();
-    for (client, prefix) in &routes {
-        let url = format!("{prefix}{VERSION_TARGET}");
-        match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(txt) = resp.text().await {
-                    let trimmed = txt.trim().to_string();
-                    if trimmed.starts_with('v') && trimmed.len() <= 32 && !trimmed.contains('<') {
-                        tag = Some(trimmed);
-                        break;
-                    }
-                    ver_errors.push(format!("{url}: 版本格式异常"));
-                }
-            }
-            Ok(resp) => ver_errors.push(format!("{url}: HTTP {}", resp.status())),
-            Err(e) => ver_errors.push(format!("{url}: {e}")),
-        }
-    }
-
-    let tag = tag.ok_or_else(|| {
-        format!(
-            "获取最新 mihomo 版本号失败（可在设置手动指定本地 mihomo.exe）：{}",
-            ver_errors.join("; ")
-        )
-    })?;
-
-    let asset_names = [
-        format!("mihomo-windows-amd64-compatible-{tag}.zip"),
-        format!("mihomo-windows-amd64-v1-{tag}.zip"),
-        format!("mihomo-windows-amd64-{tag}.zip"),
-    ];
-
     let mut dl_errors = Vec::new();
     for (client, prefix) in &routes {
-        for asset_name in &asset_names {
-            let url = format!(
-                "{prefix}https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
-            );
-            match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                    Ok(bytes) => match extract_mihomo_exe_from_zip(&bytes) {
+        let url = format!("{prefix}{official_url}");
+        match client.get(&url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) => {
+                    let actual_sha256 = sha256_hex(&bytes);
+                    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+                        dl_errors.push(format!(
+                            "{url}: SHA-256 校验失败 (预期 {expected_sha256}，实际 {actual_sha256})"
+                        ));
+                        continue;
+                    }
+                    match extract_mihomo_exe_from_zip(&bytes) {
                         Ok(exe_bytes) => return Ok((tag, exe_bytes)),
                         Err(e) => dl_errors.push(format!("{url}: {e}")),
-                    },
-                    Err(e) => dl_errors.push(format!("{url}: 读取响应失败 ({e})")),
-                },
-                Ok(resp) => {
-                    let status = resp.status();
-                    dl_errors.push(format!("{url}: HTTP {status}"));
-                    if status != reqwest::StatusCode::NOT_FOUND {
-                        break;
                     }
                 }
-                Err(e) => {
-                    dl_errors.push(format!("{url}: {e}"));
-                    break;
-                }
+                Err(e) => dl_errors.push(format!("{url}: 读取响应失败 ({e})")),
+            },
+            Ok(resp) => {
+                dl_errors.push(format!("{url}: HTTP {}", resp.status()));
+            }
+            Err(e) => {
+                dl_errors.push(format!("{url}: {e}"));
             }
         }
     }
 
     Err(format!(
-        "下载 mihomo 内核失败（可在「安全设置」指定已有的 mihomo.exe）：{}",
+        "下载或校验 mihomo 内核失败（可在「安全设置」指定已有的 mihomo.exe）：{}",
         dl_errors.join("; ")
     ))
+}
+
+pub fn core_backup_path() -> PathBuf {
+    bin_dir().join(format!("{CORE_BIN_NAME}.bak"))
+}
+
+pub fn backup_installed_core() -> Result<bool, String> {
+    let target_path = bin_dir().join(CORE_BIN_NAME);
+    if !target_path.is_file() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&target_path).map_err(|e| format!("读取现有内核备份失败: {e}"))?;
+    if bytes.len() < 1024 * 512 {
+        return Ok(false);
+    }
+    atomic_write_bytes(&core_backup_path(), &bytes)?;
+    Ok(true)
+}
+
+pub fn restore_core_backup() -> Result<(), String> {
+    let bak = core_backup_path();
+    if !bak.is_file() {
+        return Err("未找到可回退的旧内核备份".to_string());
+    }
+    let bytes = fs::read(&bak).map_err(|e| format!("读取旧内核备份失败: {e}"))?;
+    let target_path = bin_dir().join(CORE_BIN_NAME);
+    atomic_write_bytes(&target_path, &bytes)?;
+    let _ = fs::remove_file(&bak);
+    Ok(())
+}
+
+pub fn cleanup_core_backup() {
+    let bak = core_backup_path();
+    if bak.exists() {
+        let _ = fs::remove_file(bak);
+    }
 }
 
 pub async fn install_core_bytes(exe_bytes: &[u8]) -> Result<(), String> {
@@ -502,8 +747,38 @@ pub async fn install_core_bytes(exe_bytes: &[u8]) -> Result<(), String> {
         }
     }
 
-    let _ = fs::remove_file(target_path.with_extension("tmp"));
     Err(format!(
         "更新写入 mihomo.exe 失败（可能仍被系统或安全软件占用）：{last_err}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sha256_hex_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn test_parse_digest_and_checksum() {
+        let sample = "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        assert_eq!(
+            parse_digest_sha256(Some(sample)).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        let text = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *mihomo-windows-amd64-v1.19.0.zip\n";
+        assert_eq!(
+            parse_checksum_text_for_asset(text, "mihomo-windows-amd64-v1.19.0.zip").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+    }
 }

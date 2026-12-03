@@ -65,12 +65,11 @@ export const App: React.FC = () => {
   const [googleProbes, setGoogleProbes] = useState<Record<string, GoogleNodeProbe>>({});
   const [probingGoogle, setProbingGoogle] = useState(false);
   const [chainsPaused, setChainsPaused] = useState(false);
+  const [frozenChainsStream, setFrozenChainsStream] = useState<ClashConnectionsStream | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
-  const pausedRef = useRef(chainsPaused);
-  pausedRef.current = chainsPaused;
   const ipReqSeqRef = useRef(0);
   const prevActiveProfileIdRef = useRef<string | null>(null);
 
@@ -272,14 +271,12 @@ export const App: React.FC = () => {
             down: data.downloadTotal,
             ts: now,
           };
-          if (!pausedRef.current) {
-            setStream({
-              downloadTotal: data.downloadTotal ?? 0,
-              uploadTotal: data.uploadTotal ?? 0,
-              connections: data.connections ?? [],
-              memory: data.memory,
-            });
-          }
+          setStream({
+            downloadTotal: data.downloadTotal ?? 0,
+            uploadTotal: data.uploadTotal ?? 0,
+            connections: data.connections ?? [],
+            memory: data.memory,
+          });
         } catch {
           // ignore parse error
         }
@@ -603,6 +600,7 @@ export const App: React.FC = () => {
             <Dashboard
               status={status}
               stream={stream}
+              coreMemory={coreMemory}
               speedHistory={speedHistory}
               latestPurity={purityReports[0] ?? null}
               proxies={proxies}
@@ -658,9 +656,15 @@ export const App: React.FC = () => {
           {page === "chains" && (
             <AppChains
               coreRunning={Boolean(status?.running)}
-              stream={stream}
+              stream={chainsPaused && frozenChainsStream ? frozenChainsStream : stream}
               paused={chainsPaused}
-              onTogglePause={() => setChainsPaused((p) => !p)}
+              onTogglePause={() =>
+                setChainsPaused((p) => {
+                  const next = !p;
+                  setFrozenChainsStream(next ? stream : null);
+                  return next;
+                })
+              }
               onCloseConnection={async (id) => {
                 await api.closeConnection(id);
               }}
