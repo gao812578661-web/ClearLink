@@ -49,6 +49,7 @@ export const App: React.FC = () => {
   const [purityReports, setPurityReports] = useState<PurityReport[]>([]);
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [stream, setStream] = useState<ClashConnectionsStream>(EMPTY_STREAM);
+  const [coreMemory, setCoreMemory] = useState<number | undefined>(undefined);
   const [speedHistory, setSpeedHistory] = useState<{ up: number; down: number }[]>([]);
   const [quickIp, setQuickIp] = useState<QuickIpInfo | null>(null);
   const [ipLoading, setIpLoading] = useState(false);
@@ -226,18 +227,22 @@ export const App: React.FC = () => {
     };
   }, [refreshAll]);
 
-  // Connect to mihomo local WebSocket /connections when running
+  // Connect to mihomo local WebSocket /connections & /memory when running
   useEffect(() => {
     if (!status?.running || !status.controllerAddr || !status.controllerSecret) {
       setStream(EMPTY_STREAM);
+      setCoreMemory(undefined);
       prevTotalsRef.current = null;
       return;
     }
 
-    const wsUrl = `ws://${status.controllerAddr}/connections?token=${encodeURIComponent(
-      status.controllerSecret
-    )}`;
-    const ws = new WebSocket(wsUrl);
+    const tokenParam = encodeURIComponent(status.controllerSecret);
+    const ws = new WebSocket(
+      `ws://${status.controllerAddr}/connections?token=${tokenParam}`
+    );
+    const memWs = new WebSocket(
+      `ws://${status.controllerAddr}/memory?token=${tokenParam}`
+    );
 
     ws.onmessage = (evt) => {
       if (document.hidden) return;
@@ -269,8 +274,21 @@ export const App: React.FC = () => {
       }
     };
 
+    memWs.onmessage = (evt) => {
+      if (document.hidden) return;
+      try {
+        const data = JSON.parse(evt.data) as { inuse?: number };
+        if (typeof data.inuse === "number" && data.inuse > 0) {
+          setCoreMemory(data.inuse);
+        }
+      } catch {
+        // ignore parse error
+      }
+    };
+
     return () => {
       ws.close();
+      memWs.close();
     };
   }, [status?.running, status?.controllerAddr, status?.controllerSecret]);
 
@@ -513,7 +531,7 @@ export const App: React.FC = () => {
         onSelect={setPage}
         status={status}
         activeConnCount={stream.connections.length}
-        memoryBytes={stream.memory}
+        memoryBytes={coreMemory ?? stream.memory}
         activeProfile={activeProfile}
         refreshingProfile={busyAction === "profile"}
         onRefreshProfile={handleRefreshProfile}
