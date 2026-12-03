@@ -227,7 +227,7 @@ export const App: React.FC = () => {
     };
   }, [refreshAll]);
 
-  // Connect to mihomo local WebSocket /connections & /memory when running
+  // Connect to mihomo local WebSocket /connections & /memory with auto-reconnect
   useEffect(() => {
     if (!status?.running || !status.controllerAddr || !status.controllerSecret) {
       setStream(EMPTY_STREAM);
@@ -237,58 +237,108 @@ export const App: React.FC = () => {
     }
 
     const tokenParam = encodeURIComponent(status.controllerSecret);
-    const ws = new WebSocket(
-      `ws://${status.controllerAddr}/connections?token=${tokenParam}`
-    );
-    const memWs = new WebSocket(
-      `ws://${status.controllerAddr}/memory?token=${tokenParam}`
-    );
+    const connUrl = `ws://${status.controllerAddr}/connections?token=${tokenParam}`;
+    const memUrl = `ws://${status.controllerAddr}/memory?token=${tokenParam}`;
 
-    ws.onmessage = (evt) => {
-      if (document.hidden) return;
-      try {
-        const data = JSON.parse(evt.data) as ClashConnectionsStream;
-        const now = Date.now();
-        const prev = prevTotalsRef.current;
-        if (prev) {
-          const dt = Math.max(0.2, (now - prev.ts) / 1000);
-          const up = Math.max(0, (data.uploadTotal - prev.up) / dt);
-          const down = Math.max(0, (data.downloadTotal - prev.down) / dt);
-          setSpeedHistory((h) => [...h.slice(-29), { up, down }]);
-        }
-        prevTotalsRef.current = {
-          up: data.uploadTotal,
-          down: data.downloadTotal,
-          ts: now,
-        };
-        if (!pausedRef.current) {
-          setStream({
-            downloadTotal: data.downloadTotal ?? 0,
-            uploadTotal: data.uploadTotal ?? 0,
-            connections: data.connections ?? [],
-            memory: data.memory,
-          });
-        }
-      } catch {
-        // ignore parse error
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let memWs: WebSocket | null = null;
+    let connTimer: number | null = null;
+    let memTimer: number | null = null;
+
+    const connectConnections = () => {
+      if (disposed) return;
+      if (connTimer !== null) {
+        window.clearTimeout(connTimer);
+        connTimer = null;
       }
+      const sock = new WebSocket(connUrl);
+      ws = sock;
+
+      sock.onmessage = (evt) => {
+        if (disposed || document.hidden) return;
+        try {
+          const data = JSON.parse(evt.data) as ClashConnectionsStream;
+          const now = Date.now();
+          const prev = prevTotalsRef.current;
+          if (prev) {
+            const dt = Math.max(0.2, (now - prev.ts) / 1000);
+            const up = Math.max(0, (data.uploadTotal - prev.up) / dt);
+            const down = Math.max(0, (data.downloadTotal - prev.down) / dt);
+            setSpeedHistory((h) => [...h.slice(-29), { up, down }]);
+          }
+          prevTotalsRef.current = {
+            up: data.uploadTotal,
+            down: data.downloadTotal,
+            ts: now,
+          };
+          if (!pausedRef.current) {
+            setStream({
+              downloadTotal: data.downloadTotal ?? 0,
+              uploadTotal: data.uploadTotal ?? 0,
+              connections: data.connections ?? [],
+              memory: data.memory,
+            });
+          }
+        } catch {
+          // ignore parse error
+        }
+      };
+
+      sock.onerror = () => {
+        sock.close();
+      };
+
+      sock.onclose = () => {
+        if (ws === sock) ws = null;
+        if (!disposed) {
+          connTimer = window.setTimeout(connectConnections, 2000);
+        }
+      };
     };
 
-    memWs.onmessage = (evt) => {
-      if (document.hidden) return;
-      try {
-        const data = JSON.parse(evt.data) as { inuse?: number };
-        if (typeof data.inuse === "number" && data.inuse > 0) {
-          setCoreMemory(data.inuse);
-        }
-      } catch {
-        // ignore parse error
+    const connectMemory = () => {
+      if (disposed) return;
+      if (memTimer !== null) {
+        window.clearTimeout(memTimer);
+        memTimer = null;
       }
+      const sock = new WebSocket(memUrl);
+      memWs = sock;
+
+      sock.onmessage = (evt) => {
+        if (disposed || document.hidden) return;
+        try {
+          const data = JSON.parse(evt.data) as { inuse?: number };
+          if (typeof data.inuse === "number" && data.inuse > 0) {
+            setCoreMemory(data.inuse);
+          }
+        } catch {
+          // ignore parse error
+        }
+      };
+
+      sock.onerror = () => {
+        sock.close();
+      };
+
+      sock.onclose = () => {
+        if (memWs === sock) memWs = null;
+        if (!disposed) {
+          memTimer = window.setTimeout(connectMemory, 2000);
+        }
+      };
     };
+
+    connectConnections();
+    connectMemory();
 
     return () => {
-      ws.close();
-      memWs.close();
+      disposed = true;
+      if (connTimer !== null) window.clearTimeout(connTimer);
+      if (memTimer !== null) window.clearTimeout(memTimer);
+      ws?.close();
+      memWs?.close();
     };
   }, [status?.running, status?.controllerAddr, status?.controllerSecret]);
 

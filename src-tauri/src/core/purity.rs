@@ -48,6 +48,8 @@ pub async fn probe_current_ip(
         let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", settings.mixed_port))
             .map_err(|e| format!("构造本地代理通道失败: {e}"))?;
         builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
     }
 
     let client = builder.build().map_err(|e| e.to_string())?;

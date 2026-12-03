@@ -261,15 +261,19 @@ pub async fn restart_core(
 
 #[tauri::command]
 pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
-    let (was_running, mixed_port) = {
+    let (was_running, proxy_port) = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
-        (guard.child.is_some(), guard.settings.mixed_port)
+        let running = guard.child.is_some();
+        let port = if running {
+            guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
+        } else {
+            None
+        };
+        (running, port)
     };
 
-    let (tag, exe_bytes) =
-        mihomo::fetch_official_core_bytes(if was_running { Some(mixed_port) } else { None })
-            .await?;
+    let (tag, exe_bytes) = mihomo::fetch_official_core_bytes(proxy_port).await?;
 
     if was_running {
         let _ = stop_core_internal(&state).await;
@@ -406,6 +410,16 @@ pub async fn relaunch_as_admin(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let (was_running, sysproxy_was_on, mixed_port) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let port = guard.settings.mixed_port;
+        (
+            guard.child.is_some(),
+            sysproxy::is_system_proxy_enabled(port),
+            port,
+        )
+    };
     state.exiting.store(true, Ordering::SeqCst);
     let _ = stop_core_internal(&state).await;
     {
@@ -418,6 +432,13 @@ pub async fn relaunch_as_admin(
     if let Err(err) = system::relaunch_as_admin() {
         let _ = system::acquire_single_instance();
         state.exiting.store(false, Ordering::SeqCst);
+        if was_running {
+            let _ = start_core_internal(&state).await;
+        }
+        if sysproxy_was_on {
+            let _ = sysproxy::enable_system_proxy(mixed_port);
+        }
+        crate::sync_tray_menu(&app, &state).await;
         return Err(err);
     }
     app.exit(0);
