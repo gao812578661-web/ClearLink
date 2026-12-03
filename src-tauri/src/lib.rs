@@ -12,15 +12,16 @@ use tauri::{
 };
 
 use crate::commands::{
-    activate_profile, clear_local_privacy_data, close_all_connections, close_connection,
-    close_process_connections, create_sample_profile, delete_profile, download_core,
-    get_core_status, get_profile_content, get_profiles, get_proxies, get_purity_history,
-    get_rules, get_settings, import_local_profile, import_remote_profile, open_profile_in_folder,
-    probe_current_ip, probe_google_friendly_nodes, refresh_profile, refresh_profile_internal,
-    relaunch_as_admin, rename_profile, restart_core, run_purity_check, save_profile_content,
-    save_settings, select_proxy, set_profile_update_interval, set_proxy_mode, start_core,
-    start_core_internal, stop_core, stop_core_internal, test_group_delays, test_proxy_delay,
-    toggle_system_proxy, toggle_tun_mode, update_profile_url,
+    activate_profile, check_app_update, clear_local_privacy_data, close_all_connections,
+    close_connection, close_process_connections, create_sample_profile, delete_profile,
+    download_core, get_core_status, get_profile_content, get_profiles, get_proxies,
+    get_purity_history, get_rules, get_settings, import_local_profile, import_remote_profile,
+    open_profile_in_folder, open_release_url, probe_current_ip, probe_google_friendly_nodes,
+    refresh_profile, refresh_profile_internal, relaunch_as_admin, rename_profile, restart_core,
+    run_purity_check, save_profile_content, save_settings, select_proxy,
+    set_profile_update_interval, set_proxy_mode, start_core, start_core_internal, stop_core,
+    stop_core_internal, test_group_delays, test_proxy_delay, toggle_system_proxy, toggle_tun_mode,
+    update_profile_url,
 };
 use crate::core::{clash_api, config, sysproxy, system};
 use crate::models::ProxyMode;
@@ -370,7 +371,9 @@ pub fn run() {
             run_purity_check,
             get_purity_history,
             probe_current_ip,
-            probe_google_friendly_nodes
+            probe_google_friendly_nodes,
+            check_app_update,
+            open_release_url
         ])
         .setup(|app| {
             let state = app.state::<AppState>();

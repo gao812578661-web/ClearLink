@@ -8,11 +8,11 @@ use crate::core::{
         app_data_dir, atomic_write_bytes, clear_purity_history, load_sysproxy_backup,
         runtime_config_path, save_meta, save_purity_history, save_settings as persist_settings,
     },
-    mihomo, profile, purity, sysproxy, system,
+    mihomo, profile, purity, sysproxy, system, updater,
 };
 use crate::models::{
-    AppSettings, CoreStatus, GoogleNodeProbe, ProfileItem, ProxiesPayload, ProxyMode,
-    PurityReport, QuickIpInfo, RuleItem,
+    AppSettings, AppUpdateInfo, CoreStatus, GoogleNodeProbe, ProfileItem, ProxiesPayload,
+    ProxyMode, PurityReport, QuickIpInfo, RuleItem,
 };
 use crate::state::AppState;
 
@@ -1480,4 +1480,23 @@ pub async fn probe_current_ip(state: State<'_, AppState>) -> Result<QuickIpInfo,
         (guard.settings.clone(), guard.child.is_some())
     };
     purity::probe_current_ip(&settings, running).await
+}
+
+#[tauri::command]
+pub async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
+    let proxy_port = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        if guard.child.is_some() {
+            guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
+        } else {
+            None
+        }
+    };
+    updater::check_app_update(proxy_port).await
+}
+
+#[tauri::command]
+pub async fn open_release_url(url: String) -> Result<(), String> {
+    updater::open_official_url(&url)
 }

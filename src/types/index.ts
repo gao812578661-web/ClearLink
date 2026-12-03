@@ -219,3 +219,15 @@ export interface AppChainGroup {
   primaryRule: string;
   connections: ClashConnection[];
 }
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  publishedAt: string | null;
+  notes: string;
+  releaseUrl: string;
+  portableDownloadUrl: string | null;
+  portableAssetName: string | null;
+  message: string;
+}

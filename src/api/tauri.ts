@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppSettings,
+  AppUpdateInfo,
   CoreStatus,
   GoogleNodeProbe,
   ProfileItem,
@@ -116,4 +117,7 @@ export const api = {
     invoke<PurityReport>("run_purity_check", { compareDirect }),
   getPurityHistory: () => invoke<PurityReport[]>("get_purity_history"),
   probeCurrentIp: () => invoke<QuickIpInfo>("probe_current_ip"),
+
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
+  openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
 };

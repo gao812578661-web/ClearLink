@@ -278,3 +278,17 @@ pub struct SysProxyBackup {
     #[serde(default)]
     pub pending_server: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub published_at: Option<String>,
+    pub notes: String,
+    pub release_url: String,
+    pub portable_download_url: Option<String>,
+    pub portable_asset_name: Option<String>,
+    pub message: String,
+}

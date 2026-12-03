@@ -802,6 +802,12 @@ export const App: React.FC = () => {
                 }, "已清理本地历史与痕迹")
               }
               onRelaunchAdmin={handleRelaunchAdmin}
+              onCheckUpdate={() => api.checkAppUpdate()}
+              onOpenReleaseUrl={(url) =>
+                runAction("openUrl", async () => {
+                  await api.openReleaseUrl(url);
+                })
+              }
             />
           )}
 

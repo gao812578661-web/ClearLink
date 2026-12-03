@@ -9,8 +9,11 @@ import {
   Monitor,
   KeyRound,
   ShieldAlert,
+  RefreshCw,
+  ExternalLink,
+  Sparkles,
 } from "lucide-react";
-import type { AppSettings, CoreStatus, ThemeMode } from "../types";
+import type { AppSettings, AppUpdateInfo, CoreStatus, ThemeMode } from "../types";
 
 interface SettingsProps {
   settings: AppSettings | null;
@@ -21,6 +24,8 @@ interface SettingsProps {
   onDownloadCore: () => Promise<void>;
   onClearPrivacy: () => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
+  onCheckUpdate: () => Promise<AppUpdateInfo>;
+  onOpenReleaseUrl: (url: string) => Promise<void>;
 }
 
 export const Settings: React.FC<SettingsProps> = ({
@@ -32,9 +37,14 @@ export const Settings: React.FC<SettingsProps> = ({
   onDownloadCore,
   onClearPrivacy,
   onRelaunchAdmin,
+  onCheckUpdate,
+  onOpenReleaseUrl,
 }) => {
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [portInput, setPortInput] = useState<string>(settings ? String(settings.mixedPort) : "8080");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const prevSettingsRef = useRef<AppSettings | null>(settings);
 
   useEffect(() => {
@@ -289,6 +299,103 @@ export const Settings: React.FC<SettingsProps> = ({
             />
           </label>
         </div>
+      </div>
+
+      {/* App Version & Update */}
+      <div className="mac-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#007aff]" />
+              <h3 className="text-[14px] font-semibold">应用版本与更新</h3>
+            </div>
+            <p className="text-[11px] mt-0.5" style={{ color: "var(--text-tertiary)" }}>
+              当前版本：v{updateInfo?.currentVersion ?? "0.1.0"} · 仅检查 GitHub 公开稳定版本
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy || checkingUpdate}
+            onClick={async () => {
+              setCheckingUpdate(true);
+              setUpdateError(null);
+              try {
+                const res = await onCheckUpdate();
+                setUpdateInfo(res);
+              } catch (err) {
+                setUpdateError(String(err));
+              } finally {
+                setCheckingUpdate(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-medium border cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+            {checkingUpdate ? "正在检查..." : "检查更新"}
+          </button>
+        </div>
+
+        {updateError && (
+          <div className="text-[12px] px-3 py-2 rounded-xl bg-red-500/10 text-red-500">
+            {updateError}
+          </div>
+        )}
+
+        {updateInfo && (
+          <div
+            className="rounded-xl border p-3.5 space-y-2.5"
+            style={{
+              borderColor: updateInfo.hasUpdate ? "rgba(0, 122, 255, 0.35)" : "var(--border-hairline)",
+              backgroundColor: updateInfo.hasUpdate ? "rgba(0, 122, 255, 0.06)" : "transparent",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[12px] font-medium">
+                {updateInfo.message}
+                {updateInfo.publishedAt && (
+                  <span className="ml-2 text-[11px] font-normal" style={{ color: "var(--text-tertiary)" }}>
+                    发布于 {updateInfo.publishedAt.slice(0, 10)}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onOpenReleaseUrl(updateInfo.releaseUrl)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer"
+                  style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  打开发布页
+                </button>
+                {updateInfo.hasUpdate && updateInfo.portableDownloadUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void onOpenReleaseUrl(updateInfo.portableDownloadUrl!)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-[#007aff] hover:brightness-110 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    下载便携版
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {updateInfo.hasUpdate && updateInfo.notes && (
+              <div
+                className="text-[11px] leading-relaxed max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg p-2.5 border"
+                style={{
+                  color: "var(--text-secondary)",
+                  borderColor: "var(--border-hairline)",
+                  backgroundColor: "var(--bg-card)",
+                }}
+              >
+                {updateInfo.notes}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Actions */}

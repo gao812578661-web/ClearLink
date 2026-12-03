@@ -5,3 +5,4 @@ pub mod profile;
 pub mod purity;
 pub mod sysproxy;
 pub mod system;
+pub mod updater;
