@@ -449,11 +449,12 @@ pub fn run() {
                                 let guard = state.inner.lock().await;
                                 guard.settings.mixed_port
                             };
-                            if sysproxy::is_system_proxy_enabled(port) {
-                                let _ = sysproxy::restore_system_proxy();
-                            } else {
-                                let _ = sysproxy::enable_system_proxy(port);
-                            }
+                            let currently_enabled = sysproxy::is_system_proxy_enabled(port);
+                            let _ = crate::commands::toggle_system_proxy_internal(
+                                &state,
+                                !currently_enabled,
+                            )
+                            .await;
                             sync_tray_menu(&handle, &state).await;
                         });
                     }
@@ -504,6 +505,62 @@ pub fn run() {
                 let mut guard = state.inner.lock().await;
                 if guard.auto_launch_mode == "pending" {
                     guard.auto_launch_mode = detected;
+                }
+            });
+
+            // Zero-polling background watcher to restore system proxy if mihomo exits unexpectedly
+            let watch_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let state = watch_handle.state::<AppState>();
+                    if state.exiting.load(Ordering::SeqCst) {
+                        break;
+                    }
+
+                    let pid_opt = {
+                        let guard = state.inner.lock().await;
+                        let pid = guard.child.as_ref().and_then(|c| c.id());
+                        if pid.is_none() && guard.child.is_some() {
+                            drop(guard);
+                            crate::commands::check_core_exit_and_restore(&state).await;
+                            None
+                        } else {
+                            pid
+                        }
+                    };
+
+                    let Some(pid) = pid_opt else {
+                        state.core_started_notify.notified().await;
+                        continue;
+                    };
+
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = tokio::task::spawn_blocking(move || unsafe {
+                            use windows_sys::Win32::Foundation::CloseHandle;
+                            use windows_sys::Win32::System::Threading::{
+                                OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+                            };
+                            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                            if !handle.is_null() {
+                                WaitForSingleObject(handle, INFINITE);
+                                CloseHandle(handle);
+                            }
+                        })
+                        .await;
+                    }
+
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let _ = pid;
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
+
+                    if !state.exiting.load(Ordering::SeqCst)
+                        && crate::commands::check_core_exit_and_restore(&state).await
+                    {
+                        sync_tray_menu(&watch_handle, &state).await;
+                    }
                 }
             });
 

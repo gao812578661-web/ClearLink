@@ -20,8 +20,10 @@ pub struct RuntimeInner {
 
 pub struct AppState {
     pub inner: Mutex<RuntimeInner>,
+    pub profile_op_lock: Mutex<()>,
     pub exiting: AtomicBool,
     pub schedule_notify: Notify,
+    pub core_started_notify: Notify,
 }
 
 impl AppState {
@@ -39,8 +41,10 @@ impl AppState {
                 meta: load_meta(),
                 purity_history: load_purity_history(),
             }),
+            profile_op_lock: Mutex::new(()),
             exiting: AtomicBool::new(false),
             schedule_notify: Notify::new(),
+            core_started_notify: Notify::new(),
         }
     }
 }

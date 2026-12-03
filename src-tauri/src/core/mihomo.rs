@@ -495,6 +495,133 @@ fn parse_checksum_text_for_asset(text: &str, asset_name: &str) -> Option<String>
     None
 }
 
+async fn fallback_resolve_via_github_releases(
+    official_clients: &[&reqwest::Client],
+) -> Result<(String, String, String, String), String> {
+    const VERSION_URL: &str =
+        "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt";
+
+    let mut tag_opt: Option<(String, usize)> = None;
+    let mut errs = Vec::new();
+    for (idx, client) in official_clients.iter().enumerate() {
+        match client.get(VERSION_URL).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(txt) = resp.text().await {
+                    let t = txt.trim().to_string();
+                    if t.starts_with('v') && t.len() <= 32 && !t.contains('<') {
+                        tag_opt = Some((t, idx));
+                        break;
+                    }
+                    errs.push("version.txt 格式异常".to_string());
+                }
+            }
+            Ok(resp) => errs.push(format!("version.txt HTTP {}", resp.status())),
+            Err(e) => errs.push(format!("version.txt 请求失败: {e}")),
+        }
+    }
+
+    let (tag, client_idx) = tag_opt.ok_or_else(|| errs.join("; "))?;
+    let preferred_names = [
+        format!("mihomo-windows-amd64-compatible-{tag}.zip"),
+        format!("mihomo-windows-amd64-v1-{tag}.zip"),
+        format!("mihomo-windows-amd64-{tag}.zip"),
+    ];
+
+    let ordered_clients: Vec<&reqwest::Client> = std::iter::once(official_clients[client_idx])
+        .chain(
+            official_clients
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != client_idx)
+                .map(|(_, c)| *c),
+        )
+        .collect();
+
+    // 1) Try official checksum files under releases/download/{tag}/
+    let checksum_files = [
+        "sha256sum".to_string(),
+        "checksums.txt".to_string(),
+        "sha256sums.txt".to_string(),
+    ];
+    for cfile in &checksum_files {
+        let url = format!("https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{cfile}");
+        for client in &ordered_clients {
+            if let Ok(resp) = client.get(&url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(txt) = resp.text().await {
+                        for asset_name in &preferred_names {
+                            if let Some(hex) = parse_checksum_text_for_asset(&txt, asset_name) {
+                                let dl_url = format!(
+                                    "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
+                                );
+                                return Ok((tag, asset_name.clone(), dl_url, hex));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Try per-asset .sha256 file or official expanded_assets HTML fragment
+    for asset_name in &preferred_names {
+        let url = format!(
+            "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}.sha256"
+        );
+        for client in &ordered_clients {
+            if let Ok(resp) = client.get(&url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(txt) = resp.text().await {
+                        if let Some(hex) = parse_checksum_text_for_asset(&txt, asset_name) {
+                            let dl_url = format!(
+                                "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
+                            );
+                            return Ok((tag, asset_name.clone(), dl_url, hex));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let expanded_url = format!("https://github.com/MetaCubeX/mihomo/releases/expanded_assets/{tag}");
+    for client in &ordered_clients {
+        if let Ok(resp) = client.get(&expanded_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    for asset_name in &preferred_names {
+                        if let Some(pos) = html.find(asset_name.as_str()) {
+                            let window_end = (pos + 1200).min(html.len());
+                            let slice = &html[pos..window_end];
+                            if let Some(sha_pos) = slice.find("sha256:") {
+                                let hex_start = sha_pos + 7;
+                                if hex_start + 64 <= slice.len() {
+                                    let candidate = &slice[hex_start..hex_start + 64];
+                                    if is_valid_sha256_hex(candidate) {
+                                        let dl_url = format!(
+                                            "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
+                                        );
+                                        return Ok((
+                                            tag,
+                                            asset_name.clone(),
+                                            dl_url,
+                                            candidate.to_ascii_lowercase(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "官方 Release {tag} 页面未提供可解析的 SHA-256 摘要"
+    ))
+}
+
 async fn resolve_official_release_and_digest(
     official_clients: &[&reqwest::Client],
 ) -> Result<(String, String, String, String), String> {
@@ -522,12 +649,15 @@ async fn resolve_official_release_and_digest(
         }
     }
 
-    let (release, client_idx) = release_opt.ok_or_else(|| {
-        format!(
-            "获取官方 mihomo Release 校验信息失败（不使用未校验镜像）: {}",
+    let Some((release, client_idx)) = release_opt else {
+        if let Ok(resolved) = fallback_resolve_via_github_releases(official_clients).await {
+            return Ok(resolved);
+        }
+        return Err(format!(
+            "获取官方 mihomo Release 校验信息失败（可在「安全设置」手动指定本地 mihomo.exe）：{}",
             api_errors.join("; ")
-        )
-    })?;
+        ));
+    };
 
     let tag = release.tag_name.trim().to_string();
     if !tag.starts_with('v') || tag.len() > 32 || tag.contains('<') {
@@ -688,6 +818,14 @@ pub async fn fetch_official_core_bytes(proxy_port: Option<u16>) -> Result<(Strin
 
 pub fn core_backup_path() -> PathBuf {
     bin_dir().join(format!("{CORE_BIN_NAME}.bak"))
+}
+
+pub fn has_core_backup() -> bool {
+    core_backup_path().is_file()
+}
+
+pub fn is_managed_core(settings: &AppSettings) -> bool {
+    settings.custom_core_path.trim().is_empty() && bin_dir().join(CORE_BIN_NAME).is_file()
 }
 
 pub fn backup_installed_core() -> Result<bool, String> {
