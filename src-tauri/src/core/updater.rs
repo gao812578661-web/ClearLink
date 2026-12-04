@@ -130,6 +130,58 @@ fn build_update_info_from_release(current: &str, rel: &GithubRelease) -> AppUpda
     }
 }
 
+pub fn parse_portable_asset_from_expanded_html(
+    html: &str,
+    tag: &str,
+) -> Option<(String, String, String)> {
+    let prefix = format!("/{REPO_OWNER}/{REPO_NAME}/releases/download/{tag}/");
+    let mut best_fallback: Option<(String, String, String)> = None;
+    let mut search_from = 0usize;
+
+    while let Some(rel_pos) = html[search_from..].find(&prefix) {
+        let link_start = search_from + rel_pos;
+        let name_start = link_start + prefix.len();
+        let name_end_rel = html[name_start..]
+            .find(|c: char| matches!(c, '"' | '\'' | '?' | '#' | '<' | ' ' | '\n' | '\r' | '\t'))
+            .unwrap_or(html.len() - name_start);
+        let asset_name = &html[name_start..name_start + name_end_rel];
+        search_from = name_start + name_end_rel;
+
+        if asset_name.is_empty() || !asset_name.to_ascii_lowercase().ends_with(".zip") {
+            continue;
+        }
+
+        let win_end = (link_start + 1800).min(html.len());
+        let slice = &html[link_start..win_end];
+        let Some(sha_pos) = slice.find("sha256:") else {
+            continue;
+        };
+        let hex_start = sha_pos + 7;
+        if hex_start + 64 > slice.len() {
+            continue;
+        }
+        let candidate_hex = &slice[hex_start..hex_start + 64];
+        if !is_valid_sha256_hex(candidate_hex) {
+            continue;
+        }
+
+        let dl_url = format!("{RELEASES_PAGE}/download/{tag}/{asset_name}");
+        let tuple = (
+            asset_name.to_string(),
+            dl_url,
+            candidate_hex.to_ascii_lowercase(),
+        );
+        if asset_name.to_ascii_lowercase().contains("portable") {
+            return Some(tuple);
+        }
+        if best_fallback.is_none() {
+            best_fallback = Some(tuple);
+        }
+    }
+
+    best_fallback
+}
+
 async fn fallback_check_via_latest_redirect(
     clients: &[&reqwest::Client],
     current: &str,
@@ -168,19 +220,40 @@ async fn fallback_check_via_latest_redirect(
                     if let Some((maj, min, pat)) = parse_stable_semver(tag) {
                         let latest_clean = format!("{maj}.{min}.{pat}");
                         let has_update = is_newer_stable_version(current, tag);
+                        let (portable_asset_name, portable_download_url) = if has_update {
+                            let exp_url = format!("{RELEASES_PAGE}/expanded_assets/{tag}");
+                            if let Ok(exp_resp) = client.get(&exp_url).send().await {
+                                if exp_resp.status().is_success() {
+                                    if let Ok(html) = exp_resp.text().await {
+                                        match parse_portable_asset_from_expanded_html(&html, tag) {
+                                            Some((name, url, _)) => (Some(name), Some(url)),
+                                            None => (None, None),
+                                        }
+                                    } else {
+                                        (None, None)
+                                    }
+                                } else {
+                                    (None, None)
+                                }
+                            } else {
+                                (None, None)
+                            }
+                        } else {
+                            (None, None)
+                        };
                         return Ok(AppUpdateInfo {
                             current_version: current.to_string(),
                             latest_version: Some(latest_clean.clone()),
                             has_update,
                             published_at: None,
                             notes: if has_update {
-                                "（GitHub API 触发匿名限流，已通过官方发布页检测到新版本，请打开发布页查看更新日志与下载）".to_string()
+                                "（GitHub API 触发匿名限流，已通过官方发布页检测到新版本，支持直接一键升级或打开发布页）".to_string()
                             } else {
                                 String::new()
                             },
                             release_url: final_url,
-                            portable_download_url: None,
-                            portable_asset_name: None,
+                            portable_download_url,
+                            portable_asset_name,
                             message: if has_update {
                                 format!("发现新稳定版 v{latest_clean}")
                             } else {
@@ -579,30 +652,10 @@ async fn resolve_portable_via_expanded_assets(
                 if let Ok(exp_resp) = client.get(&expanded_url).send().await {
                     if exp_resp.status().is_success() {
                         if let Ok(html) = exp_resp.text().await {
-                            for candidate_name in [
-                                "Shadowrocket-Windows-x64-Portable.zip",
-                                "ClearLink-Windows-x64-Portable.zip",
-                            ] {
-                                if let Some(pos) = html.find(candidate_name) {
-                                    let win_end = (pos + 1200).min(html.len());
-                                    let slice = &html[pos..win_end];
-                                    if let Some(sha_pos) = slice.find("sha256:") {
-                                        let hex_start = sha_pos + 7;
-                                        if hex_start + 64 <= slice.len() {
-                                            let candidate_hex = &slice[hex_start..hex_start + 64];
-                                            if is_valid_sha256_hex(candidate_hex) {
-                                                let dl_url = format!(
-                                                    "{RELEASES_PAGE}/download/{tag}/{candidate_name}"
-                                                );
-                                                return Ok((
-                                                    format!("{maj}.{min}.{pat}"),
-                                                    dl_url,
-                                                    candidate_hex.to_ascii_lowercase(),
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
+                            if let Some((_name, dl_url, hex)) =
+                                parse_portable_asset_from_expanded_html(&html, &tag)
+                            {
+                                return Ok((format!("{maj}.{min}.{pat}"), dl_url, hex));
                             }
                         }
                     }
@@ -1006,5 +1059,61 @@ mod tests {
         assert_eq!(extracted.len(), 1024 * 1024 + 32);
         assert!(extracted.starts_with(b"MZ"));
         assert!(extract_app_exe_from_zip(b"too small").is_err());
+    }
+
+    #[test]
+    fn test_parse_portable_asset_from_expanded_html() {
+        let html = r#"
+          <a href="/gao812578661-web/ClearLink/releases/download/v1.0.0/ClearLink-v1.0.0-windows-x64-portable.zip" rel="nofollow">
+          <span>ClearLink-v1.0.0-windows-x64-portable.zip</span></a>
+          <span class="Truncate-text">sha256:a57e4acaf52c22851b2af4fbee7d7f9b0a675f5423e8aa46b30c06c510013493</span>
+        "#;
+        let (name, url, hex) = parse_portable_asset_from_expanded_html(html, "v1.0.0").unwrap();
+        assert_eq!(name, "ClearLink-v1.0.0-windows-x64-portable.zip");
+        assert_eq!(
+            url,
+            "https://github.com/gao812578661-web/ClearLink/releases/download/v1.0.0/ClearLink-v1.0.0-windows-x64-portable.zip"
+        );
+        assert_eq!(
+            hex,
+            "a57e4acaf52c22851b2af4fbee7d7f9b0a675f5423e8aa46b30c06c510013493"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn test_live_v1_0_0_release_download_and_extract() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let clients = build_official_clients("0.9.9", None).unwrap();
+            let (ver, dl_url, expected_sha) =
+                resolve_portable_via_expanded_assets(&clients, "0.9.9")
+                    .await
+                    .expect("resolve live v1.0.0 release");
+            assert_eq!(ver, "1.0.0");
+            assert!(is_allowed_official_url(&dl_url));
+
+            let bytes = clients[0]
+                .get(&dl_url)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let actual_sha = sha256_hex(&bytes);
+            assert_eq!(actual_sha.to_ascii_lowercase(), expected_sha);
+
+            let exe_bytes = extract_app_exe_from_zip(&bytes).unwrap();
+            assert!(exe_bytes.len() > 1024 * 1024);
+            assert!(exe_bytes.starts_with(b"MZ"));
+            println!(
+                "LIVE_E2E_OK version={} zip_bytes={} exe_bytes={} sha256={}",
+                ver,
+                bytes.len(),
+                exe_bytes.len(),
+                actual_sha
+            );
+        });
     }
 }
