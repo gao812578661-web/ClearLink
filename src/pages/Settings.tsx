@@ -16,6 +16,8 @@ import {
 import type { AppSettings, AppUpdateInfo, CoreStatus, ThemeMode } from "../types";
 import pkg from "../../package.json";
 
+const Markdown = React.lazy(() => import("react-markdown"));
+
 interface SettingsProps {
   settings: AppSettings | null;
   status: CoreStatus | null;
@@ -25,9 +27,12 @@ interface SettingsProps {
   onDownloadCore: () => Promise<void>;
   onClearPrivacy: () => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
-  onCheckUpdate: () => Promise<AppUpdateInfo>;
+  updateInfo: AppUpdateInfo | null;
+  updateError: string | null;
+  updatePhase: "checking" | "installing" | "restarting" | null;
+  onCheckUpdate: () => Promise<void>;
   onOpenReleaseUrl: (url: string) => Promise<void>;
-  onInstallUpdate: () => Promise<string>;
+  onInstallUpdate: () => Promise<void>;
 }
 
 export const Settings: React.FC<SettingsProps> = ({
@@ -39,17 +44,17 @@ export const Settings: React.FC<SettingsProps> = ({
   onDownloadCore,
   onClearPrivacy,
   onRelaunchAdmin,
+  updateInfo,
+  updateError,
+  updatePhase,
   onCheckUpdate,
   onOpenReleaseUrl,
   onInstallUpdate,
 }) => {
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [portInput, setPortInput] = useState<string>(settings ? String(settings.mixedPort) : "8080");
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
   const prevSettingsRef = useRef<AppSettings | null>(settings);
+  const portableUrl = updateInfo?.portableDownloadUrl;
 
   useEffect(() => {
     const prev = prevSettingsRef.current;
@@ -319,29 +324,18 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
           <button
             type="button"
-            disabled={busy || checkingUpdate || installingUpdate}
-            onClick={async () => {
-              setCheckingUpdate(true);
-              setUpdateError(null);
-              try {
-                const res = await onCheckUpdate();
-                setUpdateInfo(res);
-              } catch (err) {
-                setUpdateError(String(err));
-              } finally {
-                setCheckingUpdate(false);
-              }
-            }}
+            disabled={busy || updatePhase !== null}
+            onClick={onCheckUpdate}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-medium border cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-            {checkingUpdate ? "正在检查..." : "检查更新"}
+            <RefreshCw className={`w-3.5 h-3.5 ${updatePhase === "checking" ? "motion-safe:animate-spin" : ""}`} />
+            {updatePhase === "checking" ? "正在检查…" : "检查更新"}
           </button>
         </div>
 
         {updateError && (
-          <div className="text-[12px] px-3 py-2 rounded-xl bg-red-500/10 text-red-500">
+          <div role="alert" className="break-words text-[12px] px-3 py-2 rounded-xl bg-red-500/10 text-red-500">
             {updateError}
           </div>
         )}
@@ -355,7 +349,7 @@ export const Settings: React.FC<SettingsProps> = ({
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[12px] font-medium">
+              <div role="status" className="text-[12px] font-medium">
                 {updateInfo.message}
                 {updateInfo.publishedAt && (
                   <span className="ml-2 text-[11px] font-normal" style={{ color: "var(--text-tertiary)" }}>
@@ -366,7 +360,7 @@ export const Settings: React.FC<SettingsProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={installingUpdate}
+                  disabled={updatePhase !== null}
                   onClick={() => void onOpenReleaseUrl(updateInfo.releaseUrl)}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
@@ -374,11 +368,11 @@ export const Settings: React.FC<SettingsProps> = ({
                   <ExternalLink className="w-3 h-3" />
                   打开发布页
                 </button>
-                {updateInfo.hasUpdate && updateInfo.portableDownloadUrl && (
+                {updateInfo.hasUpdate && portableUrl && (
                   <button
                     type="button"
-                    disabled={installingUpdate}
-                    onClick={() => void onOpenReleaseUrl(updateInfo.portableDownloadUrl!)}
+                    disabled={updatePhase !== null}
+                    onClick={() => void onOpenReleaseUrl(portableUrl)}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium border cursor-pointer disabled:opacity-50"
                     style={{ backgroundColor: "var(--bg-card)", borderColor: "var(--border-hairline)" }}
                   >
@@ -389,37 +383,30 @@ export const Settings: React.FC<SettingsProps> = ({
                 {updateInfo.hasUpdate && (
                   <button
                     type="button"
-                    disabled={busy || installingUpdate}
-                    onClick={async () => {
-                      setInstallingUpdate(true);
-                      setUpdateError(null);
-                      try {
-                        await onInstallUpdate();
-                      } catch (err) {
-                        setUpdateError(String(err));
-                      } finally {
-                        setInstallingUpdate(false);
-                      }
-                    }}
+                    disabled={busy || updatePhase !== null}
+                    onClick={onInstallUpdate}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-[#007aff] hover:brightness-110 cursor-pointer disabled:opacity-50"
                   >
-                    <RefreshCw className={`w-3 h-3 ${installingUpdate ? "animate-spin" : ""}`} />
-                    {installingUpdate ? "正在校验并升级..." : "一键升级"}
+                    <RefreshCw className={`w-3 h-3 ${updatePhase ? "motion-safe:animate-spin" : ""}`} />
+                    {updatePhase === "installing" ? "正在下载并校验…" : updatePhase === "restarting" ? "正在重启…" : "一键升级"}
                   </button>
                 )}
               </div>
             </div>
 
+            {updateInfo.hasUpdate && !portableUrl && (
+              <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                检查结果未提供下载直链，可打开发布页查看下载选项。
+              </p>
+            )}
+
             {updateInfo.hasUpdate && updateInfo.notes && (
-              <div
-                className="text-[11px] leading-relaxed max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg p-2.5 border"
-                style={{
-                  color: "var(--text-secondary)",
-                  borderColor: "var(--border-hairline)",
-                  backgroundColor: "var(--bg-card)",
-                }}
-              >
-                {updateInfo.notes}
+              <div className="release-notes max-h-56 overflow-auto rounded-lg p-3 border" tabIndex={0} aria-label="版本说明" role="region">
+                <React.Suspense fallback={<p role="status">正在加载版本说明…</p>}>
+                  <Markdown skipHtml disallowedElements={["a", "img"]} unwrapDisallowed>
+                    {updateInfo.notes}
+                  </Markdown>
+                </React.Suspense>
               </div>
             )}
           </div>
