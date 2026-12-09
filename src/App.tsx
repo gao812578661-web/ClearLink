@@ -11,6 +11,7 @@ import { Profiles } from "./pages/Profiles";
 import { Settings } from "./pages/Settings";
 import type {
   AppSettings,
+  AppUpdateInfo,
   ClashConnectionsStream,
   CoreStatus,
   GoogleNodeProbe,
@@ -68,10 +69,14 @@ export const App: React.FC = () => {
   const [frozenChainsStream, setFrozenChainsStream] = useState<ClashConnectionsStream | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updatePhase, setUpdatePhase] = useState<"checking" | "installing" | "restarting" | null>(null);
 
   const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
   const ipReqSeqRef = useRef(0);
   const prevActiveProfileIdRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const curId = status?.activeProfileId ?? null;
@@ -82,11 +87,40 @@ export const App: React.FC = () => {
   }, [status?.activeProfileId]);
 
   const showToast = useCallback((text: string, isError = false) => {
+    window.clearTimeout(toastTimerRef.current);
     setToast({ text, isError });
-    window.setTimeout(() => {
-      setToast((cur) => (cur?.text === text ? null : cur));
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
     }, isError ? 6000 : 3500);
   }, []);
+
+  useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+
+  const handleCheckAppUpdate = async () => {
+    setUpdatePhase("checking");
+    setUpdateError(null);
+    setUpdateInfo(null);
+    try {
+      setUpdateInfo(await api.checkAppUpdate());
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setUpdatePhase(null);
+    }
+  };
+
+  const handleInstallAppUpdate = async () => {
+    setUpdatePhase("installing");
+    setUpdateError(null);
+    try {
+      const version = await api.installAppUpdate();
+      setUpdatePhase("restarting");
+      showToast(`v${version} 校验通过，正在退出并重启`);
+    } catch (err) {
+      setUpdateError(String(err));
+      setUpdatePhase(null);
+    }
+  };
 
   // Apply theme class without resetting before settings load
   useEffect(() => {
@@ -802,23 +836,23 @@ export const App: React.FC = () => {
                 }, "已清理本地历史与痕迹")
               }
               onRelaunchAdmin={handleRelaunchAdmin}
-              onCheckUpdate={() => api.checkAppUpdate()}
+              updateInfo={updateInfo}
+              updateError={updateError}
+              updatePhase={updatePhase}
+              onCheckUpdate={handleCheckAppUpdate}
               onOpenReleaseUrl={(url) =>
                 runAction("openUrl", async () => {
                   await api.openReleaseUrl(url);
                 })
               }
-              onInstallUpdate={async () => {
-                const ver = await api.installAppUpdate();
-                showToast(`v${ver} 校验通过，正在安全退出并自动升级重启...`);
-                return ver;
-              }}
+              onInstallUpdate={handleInstallAppUpdate}
             />
           )}
 
           {toast && (
             <div
-              className="fixed bottom-5 right-5 px-4 py-2.5 rounded-xl shadow-lg text-[12px] font-medium border backdrop-blur-md z-50"
+              role={toast.isError ? "alert" : "status"}
+              className="fixed bottom-5 right-5 max-w-[calc(100vw-2.5rem)] break-words px-4 py-2.5 rounded-xl shadow-lg text-[12px] font-medium border backdrop-blur-md z-50"
               style={{
                 backgroundColor: toast.isError ? "rgba(255, 59, 48, 0.92)" : "var(--bg-card)",
                 color: toast.isError ? "#ffffff" : "var(--text-primary)",

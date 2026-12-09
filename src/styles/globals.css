@@ -122,6 +122,55 @@
   user-select: text;
 }
 
+.release-notes {
+  background-color: var(--bg-card);
+  border-color: var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.release-notes > * + * {
+  margin-block-start: 0.65em;
+}
+
+.release-notes :is(h1, h2, h3, h4, h5, h6, strong) {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.release-notes :is(h1, h2) {
+  font-size: 1.1em;
+}
+
+.release-notes :is(ul, ol) { padding-inline-start: 1.5em; }
+.release-notes ul { list-style: disc; }
+.release-notes ol { list-style: decimal; }
+
+.release-notes blockquote {
+  border-inline-start: 2px solid var(--border-strong);
+  padding-inline-start: 0.7em;
+}
+
+.release-notes pre {
+  overflow: auto;
+  padding: 0.55em 0.7em;
+  background-color: var(--bg-subtle);
+  border-radius: 6px;
+}
+
+.release-notes :not(pre) > code {
+  padding: 0.1em 0.3em;
+  background-color: var(--bg-subtle);
+  border-radius: 3px;
+}
+
+.release-notes hr {
+  border-color: var(--border-hairline);
+}
+
 @keyframes flowDash {
   from {
     stroke-dashoffset: 24;
