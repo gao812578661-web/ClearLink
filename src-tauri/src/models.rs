@@ -71,6 +71,10 @@ pub struct AppSettings {
     pub auto_launch: bool,
     #[serde(default)]
     pub silent_start: bool,
+    #[serde(default = "default_true")]
+    pub bypass_lan: bool,
+    #[serde(default)]
+    pub use_system_hosts: bool,
 }
 
 impl Default for AppSettings {
@@ -90,6 +94,8 @@ impl Default for AppSettings {
             auto_close_connection: true,
             auto_launch: false,
             silent_start: false,
+            bypass_lan: true,
+            use_system_hosts: false,
         }
     }
 }

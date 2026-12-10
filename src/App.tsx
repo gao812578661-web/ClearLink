@@ -260,27 +260,101 @@ export const App: React.FC = () => {
     };
   }, [refreshAll]);
 
-  // Connect to mihomo local WebSocket /connections & /memory with auto-reconnect
+  const [docVisible, setDocVisible] = useState<boolean>(() =>
+    typeof document === "undefined" ? true : !document.hidden
+  );
+
+  useEffect(() => {
+    const onVisibility = () => {
+      setDocVisible(!document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  // Connect to mihomo local WebSocket /memory while core is running & window visible
+  useEffect(() => {
+    if (!status?.running || !status.controllerAddr || !status.controllerSecret) {
+      setCoreMemory(undefined);
+      return;
+    }
+    if (!docVisible) {
+      return;
+    }
+
+    const tokenParam = encodeURIComponent(status.controllerSecret);
+    const memUrl = `ws://${status.controllerAddr}/memory?token=${tokenParam}`;
+
+    let disposed = false;
+    let memWs: WebSocket | null = null;
+    let memTimer: number | null = null;
+
+    const connectMemory = () => {
+      if (disposed || document.hidden) return;
+      if (memTimer !== null) {
+        window.clearTimeout(memTimer);
+        memTimer = null;
+      }
+      const sock = new WebSocket(memUrl);
+      memWs = sock;
+
+      sock.onmessage = (evt) => {
+        if (disposed || document.hidden) return;
+        try {
+          const data = JSON.parse(evt.data) as { inuse?: number };
+          if (typeof data.inuse === "number" && data.inuse > 0) {
+            setCoreMemory(data.inuse);
+          }
+        } catch {
+          // ignore parse error
+        }
+      };
+
+      sock.onerror = () => {
+        sock.close();
+      };
+
+      sock.onclose = () => {
+        if (memWs === sock) memWs = null;
+        if (!disposed && !document.hidden) {
+          memTimer = window.setTimeout(connectMemory, 2000);
+        }
+      };
+    };
+
+    connectMemory();
+
+    return () => {
+      disposed = true;
+      if (memTimer !== null) window.clearTimeout(memTimer);
+      memWs?.close();
+    };
+  }, [status?.running, status?.controllerAddr, status?.controllerSecret, docVisible]);
+
+  // Connect to mihomo local WebSocket /connections only when visible & on dashboard/chains
+  const needConnectionsStream = page === "dashboard" || page === "chains";
   useEffect(() => {
     if (!status?.running || !status.controllerAddr || !status.controllerSecret) {
       setStream(EMPTY_STREAM);
-      setCoreMemory(undefined);
+      prevTotalsRef.current = null;
+      return;
+    }
+    if (!docVisible || !needConnectionsStream) {
       prevTotalsRef.current = null;
       return;
     }
 
     const tokenParam = encodeURIComponent(status.controllerSecret);
     const connUrl = `ws://${status.controllerAddr}/connections?token=${tokenParam}`;
-    const memUrl = `ws://${status.controllerAddr}/memory?token=${tokenParam}`;
 
     let disposed = false;
     let ws: WebSocket | null = null;
-    let memWs: WebSocket | null = null;
     let connTimer: number | null = null;
-    let memTimer: number | null = null;
 
     const connectConnections = () => {
-      if (disposed) return;
+      if (disposed || document.hidden) return;
       if (connTimer !== null) {
         window.clearTimeout(connTimer);
         connTimer = null;
@@ -322,56 +396,20 @@ export const App: React.FC = () => {
 
       sock.onclose = () => {
         if (ws === sock) ws = null;
-        if (!disposed) {
+        if (!disposed && !document.hidden) {
           connTimer = window.setTimeout(connectConnections, 2000);
         }
       };
     };
 
-    const connectMemory = () => {
-      if (disposed) return;
-      if (memTimer !== null) {
-        window.clearTimeout(memTimer);
-        memTimer = null;
-      }
-      const sock = new WebSocket(memUrl);
-      memWs = sock;
-
-      sock.onmessage = (evt) => {
-        if (disposed || document.hidden) return;
-        try {
-          const data = JSON.parse(evt.data) as { inuse?: number };
-          if (typeof data.inuse === "number" && data.inuse > 0) {
-            setCoreMemory(data.inuse);
-          }
-        } catch {
-          // ignore parse error
-        }
-      };
-
-      sock.onerror = () => {
-        sock.close();
-      };
-
-      sock.onclose = () => {
-        if (memWs === sock) memWs = null;
-        if (!disposed) {
-          memTimer = window.setTimeout(connectMemory, 2000);
-        }
-      };
-    };
-
     connectConnections();
-    connectMemory();
 
     return () => {
       disposed = true;
       if (connTimer !== null) window.clearTimeout(connTimer);
-      if (memTimer !== null) window.clearTimeout(memTimer);
       ws?.close();
-      memWs?.close();
     };
-  }, [status?.running, status?.controllerAddr, status?.controllerSecret]);
+  }, [status?.running, status?.controllerAddr, status?.controllerSecret, docVisible, needConnectionsStream]);
 
   const prevRunningRef = useRef<boolean | null>(null);
   useEffect(() => {

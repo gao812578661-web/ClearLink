@@ -195,7 +195,27 @@ pub fn build_runtime_yaml(
     .map_err(|e| e.to_string())?;
     set_yaml_key(map, "profile", profile_val);
 
-    let tun_yaml = if tun_active {
+    let tun_yaml = if tun_active && settings.bypass_lan {
+        r#"
+enable: true
+stack: gvisor
+device: ClearLinkTun
+auto-route: true
+auto-detect-interface: true
+dns-hijack:
+  - any:53
+mtu: 1500
+strict-route: false
+route-exclude-address:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 169.254.0.0/16
+  - 100.64.0.0/10
+  - 224.0.0.0/4
+  - 255.255.255.255/32
+"#
+    } else if tun_active {
         r#"
 enable: true
 stack: gvisor
@@ -216,6 +236,7 @@ strict-route: false
 
     if settings.enable_doh_fakeip {
         let dns_listen = if tun_active { ":53" } else { "127.0.0.1:1053" };
+        let use_sys_hosts = settings.use_system_hosts;
         let dns_yaml = format!(
             r#"
 enable: true
@@ -233,8 +254,8 @@ fake-ip-filter:
   - localhost.ptlogin2.qq.com
   - '*.msftncsi.com'
   - www.msftconnecttest.com
-use-hosts: false
-use-system-hosts: false
+use-hosts: {use_sys_hosts}
+use-system-hosts: {use_sys_hosts}
 default-nameserver:
   - 223.6.6.6
   - 8.8.8.8
@@ -923,5 +944,76 @@ mod tests {
             parse_checksum_text_for_asset(text, "mihomo-windows-amd64-v1.19.0.zip").as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_tun_bypass_lan() {
+        let base_yaml = "proxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\n";
+        let mut settings = AppSettings::default();
+        settings.bypass_lan = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            true,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let excludes = doc["tun"]["route-exclude-address"].as_sequence().unwrap();
+        let cidrs: Vec<&str> = excludes.iter().filter_map(|v| v.as_str()).collect();
+        assert!(cidrs.contains(&"192.168.0.0/16"));
+        assert!(cidrs.contains(&"10.0.0.0/8"));
+
+        settings.bypass_lan = false;
+        let out_no_bypass = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            true,
+            None,
+        )
+        .unwrap();
+        let doc_no: serde_yaml::Value = serde_yaml::from_str(&out_no_bypass).unwrap();
+        assert!(doc_no["tun"]["route-exclude-address"].is_null());
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_use_system_hosts() {
+        let base_yaml = "proxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\n";
+        let mut settings = AppSettings::default();
+        settings.use_system_hosts = false;
+        let out_false = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc_false: serde_yaml::Value = serde_yaml::from_str(&out_false).unwrap();
+        assert_eq!(doc_false["dns"]["use-system-hosts"].as_bool(), Some(false));
+        assert_eq!(doc_false["dns"]["use-hosts"].as_bool(), Some(false));
+
+        settings.use_system_hosts = true;
+        let out_true = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc_true: serde_yaml::Value = serde_yaml::from_str(&out_true).unwrap();
+        assert_eq!(doc_true["dns"]["use-system-hosts"].as_bool(), Some(true));
+        assert_eq!(doc_true["dns"]["use-hosts"].as_bool(), Some(true));
     }
 }

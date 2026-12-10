@@ -183,6 +183,9 @@ async fn start_core_once(state: &AppState) -> Result<CoreStatus, String> {
             return Err(e);
         }
     };
+    if let Some(pid) = child.id() {
+        system::attach_child_to_kill_on_close_job(pid);
+    }
 
     match mihomo::wait_controller_ready(&addr, &secret).await {
         Ok(ver) => {
@@ -1088,13 +1091,18 @@ pub async fn save_settings(
         let was_on = sysproxy::is_system_proxy_enabled(prev.mixed_port);
         let cold = running
             && (prev.mixed_port != settings.mixed_port
-                || prev.enable_tun != settings.enable_tun);
+                || prev.enable_tun != settings.enable_tun
+                || (settings.enable_tun && prev.bypass_lan != settings.bypass_lan));
         let hot = running
             && !cold
             && (prev.enable_doh_fakeip != settings.enable_doh_fakeip
                 || prev.disable_disk_logs != settings.disable_disk_logs
-                || prev.allow_lan != settings.allow_lan);
+                || prev.allow_lan != settings.allow_lan
+                || prev.use_system_hosts != settings.use_system_hosts);
         guard.settings = settings.clone();
+        state
+            .destroy_window_on_close
+            .store(settings.destroy_window_on_close, Ordering::Relaxed);
         (prev, cold, hot, was_on)
     };
 
@@ -1103,6 +1111,9 @@ pub async fn save_settings(
             {
                 let mut guard = state.inner.lock().await;
                 guard.settings = old_settings.clone();
+                state
+                    .destroy_window_on_close
+                    .store(old_settings.destroy_window_on_close, Ordering::Relaxed);
             }
             let _ = persist_settings(&old_settings);
             let mut rollback_note = String::new();

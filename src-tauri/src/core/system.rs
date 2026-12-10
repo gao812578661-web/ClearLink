@@ -13,7 +13,14 @@ mod platform {
         GetTokenInformation, TokenElevation, TokenUser, SID, TOKEN_ELEVATION, TOKEN_QUERY,
         TOKEN_USER,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
     use winreg::enums::*;
     use winreg::RegKey;
 
@@ -47,6 +54,7 @@ mod platform {
     }
 
     static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+    static CHILD_JOB: AtomicIsize = AtomicIsize::new(0);
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const SW_RESTORE: i32 = 9;
 
@@ -466,6 +474,57 @@ mod platform {
         }
         false
     }
+
+    fn ensure_child_job() -> Option<HANDLE> {
+        let cached = CHILD_JOB.load(Ordering::Acquire);
+        if cached != 0 {
+            return Some(cached as HANDLE);
+        }
+        unsafe {
+            let job = CreateJobObjectW(null(), null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            match CHILD_JOB.compare_exchange(
+                0,
+                job as isize,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => Some(job),
+                Err(existing) => {
+                    CloseHandle(job);
+                    Some(existing as HANDLE)
+                }
+            }
+        }
+    }
+
+    pub fn attach_child_to_kill_on_close_job(pid: u32) {
+        let Some(job) = ensure_child_job() else {
+            return;
+        };
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if proc_handle.is_null() {
+                return;
+            }
+            let _ = AssignProcessToJobObject(job, proc_handle);
+            CloseHandle(proc_handle);
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -489,9 +548,11 @@ mod platform {
     pub fn is_system_dark_mode() -> bool {
         false
     }
+    pub fn attach_child_to_kill_on_close_job(_pid: u32) {}
 }
 
 pub use platform::{
-    acquire_single_instance, detect_auto_launch_mode, is_elevated, is_system_dark_mode,
-    relaunch_as_admin, release_single_instance, set_auto_launch,
+    acquire_single_instance, attach_child_to_kill_on_close_job, detect_auto_launch_mode,
+    is_elevated, is_system_dark_mode, relaunch_as_admin, release_single_instance,
+    set_auto_launch,
 };
