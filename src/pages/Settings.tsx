@@ -157,6 +157,11 @@ export const Settings: React.FC<SettingsProps> = ({
               desc: "接管终端、游戏与全部软件流量（需管理员权限运行 Shadowrocket）",
             },
             {
+              key: "bypassLan" as const,
+              title: "TUN 绕过局域网与内网网段（推荐）",
+              desc: "排除 10/172.16/192.168、Tailscale 及组播段，防止 TUN 劫持本地 SSH/UDP 工业设备通信",
+            },
+            {
               key: "autoCloseConnection" as const,
               title: "切换节点时自动断开旧连接",
               desc: "切节点后立即中断旧链路，防止长连接滞留在原节点",
@@ -165,6 +170,11 @@ export const Settings: React.FC<SettingsProps> = ({
               key: "enableDohFakeip" as const,
               title: "强制启用 DoH + Fake-IP 防 DNS 泄露",
               desc: "向运行时配置注入加密 DNS，防止域名解析明文暴露给本地运营商",
+            },
+            {
+              key: "useSystemHosts" as const,
+              title: "继承本机系统 Hosts 映射",
+              desc: "开启后允许 mihomo DNS 解析读取系统 hosts 文件中的内网自定义域名",
             },
             {
               key: "autoRestoreSysproxy" as const,
