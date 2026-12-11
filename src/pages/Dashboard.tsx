@@ -208,7 +208,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             type="button"
             disabled={busyAction !== null}
             onClick={onDownloadCore}
-            className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12px] font-medium text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+            className="swift-btn-prominent shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] text-[12px] font-medium disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             {busyAction === "downloadCore" ? "下载中..." : "一键安装内核"}
@@ -241,12 +241,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   disabled={busyAction !== null}
                   onClick={onRelaunchAdmin}
                   title="以管理员身份重启以启用 TUN 虚拟网卡"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium border cursor-pointer hover:opacity-85 disabled:opacity-45"
-                  style={{
-                    backgroundColor: "var(--bg-subtle)",
-                    borderColor: "var(--border-strong)",
-                    color: "var(--text-primary)",
-                  }}
+                  className="swift-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] text-[12px] font-medium cursor-pointer disabled:opacity-45"
                 >
                   <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
                   管理员重启
@@ -256,11 +251,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 type="button"
                 disabled={busyAction !== null || !status?.coreInstalled}
                 onClick={onStartStopCore}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12px] font-semibold transition-all cursor-pointer disabled:opacity-45"
-                style={{
-                  backgroundColor: status?.running ? "rgba(255, 59, 48, 0.12)" : "var(--accent)",
-                  color: status?.running ? "var(--danger)" : "#ffffff",
-                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[9px] text-[12px] font-semibold cursor-pointer disabled:opacity-45 ${
+                  status?.running ? "transition-transform active:scale-[0.98]" : "swift-btn-prominent"
+                }`}
+                style={
+                  status?.running
+                    ? { backgroundColor: "rgba(255, 59, 48, 0.14)", color: "var(--danger)" }
+                    : undefined
+                }
               >
                 <Power className="w-3.5 h-3.5" />
                 {busyAction === "core"
@@ -310,72 +308,65 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2 pt-2.5 border-t" style={{ borderColor: "var(--border-hairline)" }}>
-            {/* TUN Mode Toggle */}
+          <div className="space-y-3 pt-2.5 border-t" style={{ borderColor: "var(--border-hairline)" }}>
+            {/* SwiftUI Inset Grouped Toggles */}
             <div
-              className="px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3"
-              style={{ backgroundColor: "var(--bg-subtle)" }}
+              className="rounded-[10px] border overflow-hidden"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border-hairline)",
+              }}
             >
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium flex items-center gap-1.5">
-                  TUN 虚拟网卡
-                  {status?.isAdmin && (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-500 font-semibold">
-                      ADMIN
-                    </span>
-                  )}
+              {/* TUN Mode Toggle */}
+              <div className="swift-row px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium flex items-center gap-1.5">
+                    TUN 虚拟网卡
+                    {status?.isAdmin && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-500 font-semibold">
+                        ADMIN
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
+                    {status?.isAdmin
+                      ? "gVisor 全机接管 · 无需开系统代理"
+                      : "需管理员权限才能建立虚拟网卡"}
+                  </div>
                 </div>
-                <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
-                  {status?.isAdmin
-                    ? "gVisor 全机接管 · 无需开系统代理"
-                    : "需管理员权限才能建立虚拟网卡"}
-                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.tunEnabled)}
+                  data-checked={Boolean(status?.tunEnabled)}
+                  disabled={busyAction !== null}
+                  onClick={() => onToggleTun(!status?.tunEnabled)}
+                  className="swift-switch"
+                >
+                  <span className="swift-switch-thumb" />
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={Boolean(status?.tunEnabled)}
-                disabled={busyAction !== null}
-                onClick={() => onToggleTun(!status?.tunEnabled)}
-                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                  status?.tunEnabled ? "bg-[#28cd41]" : "bg-zinc-400/50"
-                }`}
-              >
-                <span
-                  className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                    status?.tunEnabled ? "translate-x-5" : "translate-x-0"
-                  }`}
-                />
-              </button>
-            </div>
 
-            {/* System Proxy Toggle */}
-            <div
-              className="px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3"
-              style={{ backgroundColor: "var(--bg-subtle)" }}
-            >
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium">系统代理接管</div>
-                <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
-                  127.0.0.1:{status?.mixedPort ?? 8080}（退出自动还原）
+              {/* System Proxy Toggle */}
+              <div className="swift-row px-3.5 py-2.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">系统代理接管</div>
+                  <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
+                    127.0.0.1:{status?.mixedPort ?? 8080}（退出自动还原）
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(status?.sysProxyEnabled)}
+                  data-checked={Boolean(status?.sysProxyEnabled)}
+                  disabled={busyAction !== null}
+                  onClick={() => onToggleSysProxy(!status?.sysProxyEnabled)}
+                  className="swift-switch"
+                >
+                  <span className="swift-switch-thumb" />
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={Boolean(status?.sysProxyEnabled)}
-                disabled={busyAction !== null}
-                onClick={() => onToggleSysProxy(!status?.sysProxyEnabled)}
-                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                  status?.sysProxyEnabled ? "bg-[#28cd41]" : "bg-zinc-400/50"
-                }`}
-              >
-                <span
-                  className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                    status?.sysProxyEnabled ? "translate-x-5" : "translate-x-0"
-                  }`}
-                />
-              </button>
             </div>
 
             {/* Segmented Mode Control */}

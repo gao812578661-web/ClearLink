@@ -117,11 +117,9 @@ export const MacSelect: React.FC<MacSelectProps> = ({
         title={title ?? selectedOption?.label}
         disabled={disabled}
         onClick={() => !disabled && setOpen((v) => !v)}
-        className={`inline-flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] font-medium border outline-none cursor-pointer disabled:opacity-55 transition-colors text-left ${className}`}
+        className={`swift-btn inline-flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium outline-none cursor-pointer disabled:opacity-55 text-left ${className}`}
         style={{
-          backgroundColor: "var(--bg-subtle)",
-          borderColor: open ? "var(--accent)" : "var(--border-hairline)",
-          color: "var(--text-primary)",
+          borderColor: open ? "var(--accent)" : undefined,
           ...triggerStyle,
         }}
       >
@@ -148,16 +146,13 @@ export const MacSelect: React.FC<MacSelectProps> = ({
         <div
           ref={menuRef}
           role="listbox"
-          className="fixed z-[90] rounded-xl border py-1 shadow-2xl backdrop-blur-xl overflow-y-auto"
+          className="fixed z-[90] swift-popover rounded-[10px] py-1 overflow-y-auto"
           style={{
             left: `${menuRect.left}px`,
             width: `${menuRect.width}px`,
             top: menuRect.top !== undefined ? `${menuRect.top}px` : undefined,
             bottom: menuRect.bottom !== undefined ? `${menuRect.bottom}px` : undefined,
             maxHeight: `${menuRect.maxH}px`,
-            backgroundColor: "var(--bg-card)",
-            borderColor: "var(--border-strong)",
-            boxShadow: "0 12px 36px rgba(0, 0, 0, 0.35)",
           }}
         >
           {options.map((opt) => {
@@ -174,7 +169,7 @@ export const MacSelect: React.FC<MacSelectProps> = ({
                     onChange(opt.value);
                   }
                 }}
-                className="w-full px-3 py-1.5 text-left text-[12px] flex items-center justify-between gap-2 transition-colors cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+                className="swift-menu-item w-[calc(100%-8px)] mx-1 px-2.5 py-1.5 rounded-[6px] text-left text-[12px] flex items-center justify-between gap-2 cursor-pointer"
                 style={{
                   backgroundColor: active ? "var(--accent-soft)" : undefined,
                   color: active ? "var(--accent)" : "var(--text-primary)",
@@ -185,13 +180,13 @@ export const MacSelect: React.FC<MacSelectProps> = ({
                 <span className="inline-flex items-center gap-1.5 shrink-0">
                   {opt.meta && (
                     <span
-                      className="text-[11px] font-mono"
+                      className="swift-menu-meta text-[11px] font-mono tabular-nums"
                       style={{ color: opt.metaColor ?? "var(--text-tertiary)" }}
                     >
                       {opt.meta}
                     </span>
                   )}
-                  {active && <Check className="w-3.5 h-3.5" style={{ color: "var(--accent)" }} />}
+                  {active && <Check className="w-3.5 h-3.5" />}
                 </span>
               </button>
             );

@@ -1,6 +1,6 @@
 import React from "react";
 import { ShieldCheck, ShieldAlert, RefreshCw } from "lucide-react";
-import { winClose, winMinimize, winStartDragging, winToggleMaximize } from "../api/tauri";
+import { winStartDragging, winToggleMaximize } from "../api/tauri";
 import type { CoreStatus, PurityReport } from "../types";
 import { gradeLabel, scoreColor } from "../utils/format";
 
@@ -39,57 +39,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     <header
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
-      className="h-12 shrink-0 flex items-center justify-between gap-3 px-4 border-b overflow-hidden"
-      style={{
-        borderColor: "var(--border-hairline)",
-        backgroundColor: "var(--bg-canvas)",
-      }}
+      className="h-[52px] shrink-0 swift-toolbar flex items-center justify-between gap-3 px-5 overflow-hidden select-none"
     >
-      <div className="flex items-center gap-3 min-w-0 shrink-0">
-        {/* macOS Traffic Lights */}
-        <div className="traffic-lights flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => winClose()}
-            title="隐藏到托盘（低内存模式）"
-            className="w-3 h-3 rounded-full bg-[#ff5f57] border border-black/10 flex items-center justify-center cursor-pointer active:brightness-90"
-          >
-            <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#4d0000]" strokeWidth="1.5" fill="none">
-              <path d="M1.8 1.8 L6.2 6.2 M6.2 1.8 L1.8 6.2" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => winMinimize()}
-            title="最小化"
-            className="w-3 h-3 rounded-full bg-[#febc2e] border border-black/10 flex items-center justify-center cursor-pointer active:brightness-90"
-          >
-            <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#664100]" strokeWidth="1.5" fill="none">
-              <path d="M1.5 4 L6.5 4" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => winToggleMaximize()}
-            title="缩放窗口"
-            className="w-3 h-3 rounded-full bg-[#28c840] border border-black/10 flex items-center justify-center cursor-pointer active:brightness-90"
-          >
-            <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#004d0c]" strokeWidth="1.4" fill="none">
-              <path d="M2 5.2 L5.2 2 M3.2 2 L5.5 2 L5.5 4.3" />
-            </svg>
-          </button>
-        </div>
-
-        <div className="flex items-baseline gap-2.5 min-w-0 pointer-events-none">
-          <h1 className="text-[14px] font-semibold tracking-tight shrink-0" style={{ color: "var(--text-primary)" }}>
-            {title}
-          </h1>
-          {subtitle && (
-            <span className="hidden 2xl:inline truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              {subtitle}
-            </span>
-          )}
-        </div>
+      <div className="flex items-baseline gap-2.5 min-w-0 pointer-events-none">
+        <h1 className="text-[15px] font-semibold tracking-tight shrink-0" style={{ color: "var(--text-primary)" }}>
+          {title}
+        </h1>
+        {subtitle && (
+          <span className="hidden 2xl:inline truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {subtitle}
+          </span>
+        )}
       </div>
 
       {/* Security, IP Purity & Core Status Capsules */}

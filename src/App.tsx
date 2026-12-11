@@ -640,9 +640,24 @@ export const App: React.FC = () => {
       "订阅已更新"
     );
 
+  const [windowFocused, setWindowFocused] = useState<boolean>(() =>
+    typeof document === "undefined" ? true : document.hasFocus()
+  );
+
+  useEffect(() => {
+    const onFocus = () => setWindowFocused(true);
+    const onBlur = () => setWindowFocused(false);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
   return (
     <div
-      className="h-screen w-screen flex overflow-hidden"
+      className={`h-screen w-screen flex overflow-hidden ${windowFocused ? "" : "window-unfocused"}`}
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
       <Sidebar
@@ -890,11 +905,13 @@ export const App: React.FC = () => {
           {toast && (
             <div
               role={toast.isError ? "alert" : "status"}
-              className="fixed bottom-5 right-5 max-w-[calc(100vw-2.5rem)] break-words px-4 py-2.5 rounded-xl shadow-lg text-[12px] font-medium border backdrop-blur-md z-50"
+              className={`fixed bottom-5 right-5 max-w-[calc(100vw-2.5rem)] break-words px-4 py-2.5 rounded-xl text-[12px] font-medium z-50 ${
+                toast.isError ? "shadow-lg border" : "swift-popover"
+              }`}
               style={{
-                backgroundColor: toast.isError ? "rgba(255, 59, 48, 0.92)" : "var(--bg-card)",
+                backgroundColor: toast.isError ? "rgba(255, 59, 48, 0.94)" : undefined,
                 color: toast.isError ? "#ffffff" : "var(--text-primary)",
-                borderColor: "var(--border-strong)",
+                borderColor: toast.isError ? "rgba(255, 255, 255, 0.2)" : undefined,
               }}
             >
               {toast.text}
