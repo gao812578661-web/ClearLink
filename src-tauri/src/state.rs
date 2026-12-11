@@ -22,12 +22,15 @@ pub struct AppState {
     pub inner: Mutex<RuntimeInner>,
     pub profile_op_lock: Mutex<()>,
     pub exiting: AtomicBool,
+    pub destroy_window_on_close: AtomicBool,
     pub schedule_notify: Notify,
     pub core_started_notify: Notify,
 }
 
 impl AppState {
     pub fn new() -> Self {
+        let settings = load_settings();
+        let destroy_on_close = settings.destroy_window_on_close;
         Self {
             inner: Mutex::new(RuntimeInner {
                 child: None,
@@ -37,12 +40,13 @@ impl AppState {
                 core_version: None,
                 last_error: None,
                 auto_launch_mode: "pending".to_string(),
-                settings: load_settings(),
+                settings,
                 meta: load_meta(),
                 purity_history: load_purity_history(),
             }),
             profile_op_lock: Mutex::new(()),
             exiting: AtomicBool::new(false),
+            destroy_window_on_close: AtomicBool::new(destroy_on_close),
             schedule_notify: Notify::new(),
             core_started_notify: Notify::new(),
         }

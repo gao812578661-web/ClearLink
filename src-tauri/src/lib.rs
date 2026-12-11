@@ -669,9 +669,7 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
-                let destroy_on_close = tauri::async_runtime::block_on(async {
-                    state.inner.lock().await.settings.destroy_window_on_close
-                });
+                let destroy_on_close = state.destroy_window_on_close.load(Ordering::Relaxed);
                 if !destroy_on_close {
                     api.prevent_close();
                     let _ = window.hide();

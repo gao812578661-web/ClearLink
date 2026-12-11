@@ -110,6 +110,8 @@ export interface AppSettings {
   autoCloseConnection: boolean;
   autoLaunch: boolean;
   silentStart: boolean;
+  bypassLan: boolean;
+  useSystemHosts: boolean;
 }
 
 export interface PuritySourceResult {

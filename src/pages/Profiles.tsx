@@ -72,6 +72,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
   const [url, setUrl] = useState("");
   const [importInterval, setImportInterval] = useState(24);
   const [yamlText, setYamlText] = useState("");
+  const [dragOver, setDragOver] = useState(false);
 
   // Context Menu State
   const [ctxMenu, setCtxMenu] = useState<{
@@ -168,10 +169,58 @@ export const Profiles: React.FC<ProfilesProps> = ({
     }
   };
 
+  const handleDragOver = (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!dragOver) setDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLFormElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDragOver(false);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (!/\.ya?ml$/i.test(file.name)) {
+      onNotify("仅支持拖入 .yaml 或 .yml 订阅配置文件", true);
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      onNotify("YAML 文件超过 5 MB 大小限制", true);
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        onNotify("拖入的 YAML 文件内容为空", true);
+        return;
+      }
+      setTab("local");
+      setName(file.name.replace(/\.ya?ml$/i, ""));
+      setYamlText(text);
+      onNotify(`已载入「${file.name}」，点击「导入并校验」保存`);
+    } catch (err) {
+      onNotify(`读取拖入文件失败: ${String(err)}`, true);
+    }
+  };
+
   return (
     <div className="p-6 h-full overflow-y-auto space-y-5 relative">
       {/* Import Card */}
-      <form onSubmit={handleSubmit} className="mac-card p-5 space-y-4">
+      <form
+        onSubmit={handleSubmit}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`mac-card p-5 space-y-4 transition-colors ${
+          dragOver ? "ring-2 ring-[#007aff]/70 bg-[#007aff]/5" : ""
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <FileCode2 className="w-4.5 h-4.5 text-[#007aff]" />
@@ -250,7 +299,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
             </>
           ) : (
             <div className="md:col-span-3 text-[12px] flex items-center" style={{ color: "var(--text-secondary)" }}>
-              在下方粘贴完整的 Clash YAML 配置内容（保存前将自动做语法与结构校验）
+              在下方粘贴完整的 Clash YAML 配置内容，或直接将 .yaml / .yml 文件拖入此卡片（保存前自动校验）
             </div>
           )}
           <button
@@ -277,7 +326,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
 
       {/* Hint */}
       <div className="text-[11px] px-1" style={{ color: "var(--text-tertiary)" }}>
-        提示：左键点击卡片切换配置，<strong>右键点击卡片</strong>可打开完整操作菜单（编辑 YAML、打开所在位置、复制链接、重命名、更新与删除）。
+        提示：左键点击卡片切换配置，<strong>右键点击卡片</strong>可打开完整操作菜单；也支持将本地 <code>.yaml</code> / <code>.yml</code> 文件直接拖入上方导入区。
       </div>
 
       {/* Profile List */}
