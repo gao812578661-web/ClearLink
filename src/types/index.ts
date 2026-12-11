@@ -62,6 +62,10 @@ export interface GoogleNodeProbe {
   googleDelayMs: number | null;
   geminiOk: boolean;
   geminiDelayMs: number | null;
+  apiOk: boolean;
+  apiDelayMs: number | null;
+  stable: boolean;
+  jitterMs: number | null;
 }
 
 export interface SubscriptionInfo {
@@ -112,6 +116,7 @@ export interface AppSettings {
   silentStart: boolean;
   bypassLan: boolean;
   useSystemHosts: boolean;
+  autoFallbackNode: boolean;
 }
 
 export interface PuritySourceResult {

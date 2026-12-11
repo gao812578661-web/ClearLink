@@ -75,6 +75,8 @@ pub struct AppSettings {
     pub bypass_lan: bool,
     #[serde(default)]
     pub use_system_hosts: bool,
+    #[serde(default)]
+    pub auto_fallback_node: bool,
 }
 
 impl Default for AppSettings {
@@ -96,6 +98,7 @@ impl Default for AppSettings {
             silent_start: false,
             bypass_lan: true,
             use_system_hosts: false,
+            auto_fallback_node: false,
         }
     }
 }
@@ -174,6 +177,14 @@ pub struct GoogleNodeProbe {
     pub google_delay_ms: Option<u64>,
     pub gemini_ok: bool,
     pub gemini_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub api_ok: bool,
+    #[serde(default)]
+    pub api_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub stable: bool,
+    #[serde(default)]
+    pub jitter_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
