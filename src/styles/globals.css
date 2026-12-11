@@ -7,11 +7,15 @@
     --bg-canvas: #f5f5f7;
     --bg-sidebar: #ebedf0;
     --bg-card: #ffffff;
-    --bg-card-hover: #fafafa;
-    --bg-subtle: rgba(0, 0, 0, 0.045);
-    --bg-control: rgba(0, 0, 0, 0.06);
-    --border-hairline: rgba(0, 0, 0, 0.08);
+    --bg-card-hover: #f7f7f9;
+    --bg-subtle: rgba(0, 0, 0, 0.04);
+    --bg-control: rgba(0, 0, 0, 0.065);
+    --material-toolbar: rgba(245, 245, 247, 0.82);
+    --material-popover: rgba(255, 255, 255, 0.88);
+    --border-hairline: rgba(0, 0, 0, 0.075);
     --border-strong: rgba(0, 0, 0, 0.14);
+    --inset-divider: rgba(0, 0, 0, 0.065);
+    --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
     --text-primary: #1d1d1f;
     --text-secondary: #6e6e73;
     --text-tertiary: #98989d;
@@ -20,7 +24,7 @@
     --success: #28cd41;
     --warning: #ff9500;
     --danger: #ff3b30;
-    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.03);
+    --shadow-card: 0 0.5px 1px rgba(0, 0, 0, 0.06), 0 4px 16px rgba(0, 0, 0, 0.035);
     --brand-icon-bg: linear-gradient(180deg, #ffffff 0%, #f7f8fc 100%);
     --brand-icon-border: rgba(0, 0, 0, 0.1);
     --brand-icon-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
@@ -29,13 +33,17 @@
   .dark {
     color-scheme: dark;
     --bg-canvas: #16171a;
-    --bg-sidebar: #1d1e22;
+    --bg-sidebar: #1c1d21;
     --bg-card: #222328;
-    --bg-card-hover: #28292f;
-    --bg-subtle: rgba(255, 255, 255, 0.055);
+    --bg-card-hover: #292a30;
+    --bg-subtle: rgba(255, 255, 255, 0.048);
     --bg-control: rgba(255, 255, 255, 0.09);
+    --material-toolbar: rgba(22, 23, 26, 0.78);
+    --material-popover: rgba(36, 37, 43, 0.88);
     --border-hairline: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.15);
+    --inset-divider: rgba(255, 255, 255, 0.07);
+    --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.065);
     --text-primary: #f5f5f7;
     --text-secondary: #a1a1a6;
     --text-tertiary: #6e6e73;
@@ -44,7 +52,7 @@
     --success: #30d158;
     --warning: #ff9f0a;
     --danger: #ff453a;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 30px rgba(0, 0, 0, 0.22);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.24);
     --brand-icon-bg: linear-gradient(180deg, #262832 0%, #121318 100%);
     --brand-icon-border: rgba(255, 255, 255, 0.14);
     --brand-icon-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
@@ -59,8 +67,12 @@
     padding: 0;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   select,
@@ -73,13 +85,147 @@
 .mac-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-card);
-  border-radius: 14px;
+  box-shadow: var(--shadow-card), var(--card-highlight);
+  border-radius: 12px;
 }
 
 .mac-sidebar {
   background-color: var(--bg-sidebar);
   border-right: 1px solid var(--border-hairline);
+}
+
+.swift-toolbar {
+  background-color: var(--material-toolbar);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.swift-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  padding: 0 4px 6px 4px;
+}
+
+.swift-group {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card), var(--card-highlight);
+  overflow: hidden;
+}
+
+.swift-row {
+  position: relative;
+  transition: background-color 0.14s ease;
+}
+
+.swift-row + .swift-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background-color: var(--inset-divider);
+  pointer-events: none;
+}
+
+.swift-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: 9999px;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  background-color: rgba(120, 120, 128, 0.32);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+  transition: background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease;
+}
+
+.swift-switch[data-checked="true"] {
+  background-color: var(--success);
+}
+
+.swift-switch[data-variant="accent"][data-checked="true"] {
+  background-color: var(--accent);
+}
+
+.swift-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.swift-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.28);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateX(0);
+}
+
+.swift-switch[data-checked="true"] .swift-switch-thumb {
+  transform: translateX(16px);
+}
+
+.swift-btn-prominent {
+  background-color: var(--accent);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 100%);
+  color: #ffffff;
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+  transition: filter 0.14s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.swift-btn-prominent:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.swift-btn-prominent:active:not(:disabled) {
+  transform: scale(0.98);
+  filter: brightness(0.96);
+}
+
+.swift-btn {
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.06), var(--card-highlight);
+  transition: background-color 0.14s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.swift-btn:hover:not(:disabled) {
+  background-color: var(--bg-card-hover);
+}
+
+.swift-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.swift-popover {
+  background-color: var(--material-popover);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.24), var(--card-highlight);
+}
+
+.swift-menu-item {
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.swift-menu-item:hover {
+  background-color: var(--accent) !important;
+  color: #ffffff !important;
+}
+
+.swift-menu-item:hover .swift-menu-meta {
+  color: rgba(255, 255, 255, 0.88) !important;
 }
 
 .mac-segmented {
@@ -109,13 +255,17 @@
   background: rgba(128, 128, 128, 0.48);
 }
 
-/* Traffic light glyph hover behavior */
+/* Traffic light glyph hover & unfocused behavior */
 .traffic-lights .tl-glyph {
   opacity: 0;
   transition: opacity 0.12s ease;
 }
 .traffic-lights:hover .tl-glyph {
-  opacity: 0.75;
+  opacity: 0.78;
+}
+.window-unfocused .traffic-lights:not(:hover) .tl-dot {
+  background-color: rgba(128, 128, 128, 0.28) !important;
+  border-color: rgba(128, 128, 128, 0.18) !important;
 }
 
 .selectable {

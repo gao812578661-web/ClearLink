@@ -14,6 +14,7 @@ import {
 import type { CoreStatus, PageId, ProfileItem } from "../types";
 
 import { formatBytes, formatExpire } from "../utils/format";
+import { winClose, winMinimize, winStartDragging, winToggleMaximize } from "../api/tauri";
 
 interface SidebarProps {
   activePage: PageId;
@@ -26,14 +27,26 @@ interface SidebarProps {
   onRefreshProfile: (id: string) => void;
 }
 
-const NAV_ITEMS: { id: PageId; label: string; icon: React.FC<{ className?: string }> }[] = [
-  { id: "dashboard", label: "概览仪表", icon: LayoutDashboard },
-  { id: "proxies", label: "代理节点", icon: Globe2 },
-  { id: "chains", label: "应用链路", icon: GitBranch },
-  { id: "rules", label: "规则分流", icon: ListFilter },
-  { id: "purity", label: "IP 纯净度", icon: ShieldCheck },
-  { id: "profiles", label: "订阅配置", icon: FileCode2 },
-  { id: "settings", label: "安全设置", icon: Settings },
+type NavItem = { id: PageId; label: string; icon: React.FC<{ className?: string }> };
+
+const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
+  {
+    title: "网络核心",
+    items: [
+      { id: "dashboard", label: "概览仪表", icon: LayoutDashboard },
+      { id: "proxies", label: "代理节点", icon: Globe2 },
+      { id: "chains", label: "应用链路", icon: GitBranch },
+      { id: "rules", label: "规则分流", icon: ListFilter },
+    ],
+  },
+  {
+    title: "安全与管理",
+    items: [
+      { id: "purity", label: "IP 纯净度", icon: ShieldCheck },
+      { id: "profiles", label: "订阅配置", icon: FileCode2 },
+      { id: "settings", label: "安全设置", icon: Settings },
+    ],
+  },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -46,20 +59,72 @@ export const Sidebar: React.FC<SidebarProps> = ({
   refreshingProfile,
   onRefreshProfile,
 }) => {
+  const handleTopMouseDown = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    if (e.buttons === 1) {
+      winStartDragging().catch(() => {});
+    }
+  };
+
+  const handleTopDoubleClick = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    winToggleMaximize().catch(() => {});
+  };
+
   return (
-    <aside className="mac-sidebar w-56 shrink-0 flex flex-col justify-between py-4 px-3 gap-3 overflow-y-auto">
+    <aside className="mac-sidebar w-56 shrink-0 flex flex-col justify-between pb-3.5 px-3 gap-3 overflow-y-auto select-none">
       <div>
+        {/* SwiftUI NavigationSplitView Top Drag Area + Window Traffic Lights */}
+        <div
+          onMouseDown={handleTopMouseDown}
+          onDoubleClick={handleTopDoubleClick}
+          className="h-[52px] flex items-center px-1.5"
+        >
+          <div className="traffic-lights flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => winClose()}
+              title="隐藏到托盘（低内存模式）"
+              className="tl-dot w-3 h-3 rounded-full bg-[#ff5f57] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
+            >
+              <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#4d0000]" strokeWidth="1.5" fill="none">
+                <path d="M1.8 1.8 L6.2 6.2 M6.2 1.8 L1.8 6.2" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => winMinimize()}
+              title="最小化"
+              className="tl-dot w-3 h-3 rounded-full bg-[#febc2e] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
+            >
+              <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#664100]" strokeWidth="1.5" fill="none">
+                <path d="M1.5 4 L6.5 4" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => winToggleMaximize()}
+              title="缩放窗口"
+              className="tl-dot w-3 h-3 rounded-full bg-[#28c840] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
+            >
+              <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#004d0c]" strokeWidth="1.4" fill="none">
+                <path d="M2 5.2 L5.2 2 M3.2 2 L5.5 2 L5.5 4.3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
         {/* Brand Header */}
-        <div className="flex items-center gap-2.5 px-2.5 mb-5">
+        <div className="flex items-center gap-2.5 px-2 mb-4">
           <div
-            className="w-8 h-8 rounded-[9px] border flex items-center justify-center transition-colors"
+            className="w-7.5 h-7.5 rounded-[8px] border flex items-center justify-center transition-colors"
             style={{
               background: "var(--brand-icon-bg)",
               borderColor: "var(--brand-icon-border)",
               boxShadow: "var(--brand-icon-shadow)",
             }}
           >
-            <svg viewBox="0 0 24 24" className="w-5.5 h-5.5" fill="none">
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
               <defs>
                 <linearGradient id="sr-grad" x1="0" y1="2" x2="0" y2="22" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" stopColor="#33b6ff" />
@@ -84,57 +149,70 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </svg>
           </div>
           <div className="leading-tight">
-            <div className="text-[14px] font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>
+            <div className="text-[13.5px] font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>
               Shadowrocket
             </div>
-            <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+            <div className="text-[10.5px]" style={{ color: "var(--text-tertiary)" }}>
               纯净链路代理
             </div>
           </div>
         </div>
 
-        {/* Navigation Items */}
-        <nav className="space-y-0.5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activePage === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelect(item.id)}
-                className="w-full flex items-center justify-between px-2.5 py-2 rounded-[9px] text-[13px] font-medium transition-all cursor-pointer"
-                style={{
-                  backgroundColor: active ? "var(--accent-soft)" : "transparent",
-                  color: active ? "var(--accent)" : "var(--text-secondary)",
-                }}
+        {/* SwiftUI .listStyle(.sidebar) Sections */}
+        <nav className="space-y-4">
+          {NAV_SECTIONS.map((section) => (
+            <div key={section.title}>
+              <div
+                className="px-2.5 pb-1 text-[10.5px] font-semibold tracking-wide"
+                style={{ color: "var(--text-tertiary)" }}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {item.id === "chains" && activeConnCount > 0 && (
-                  <span
-                    className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold"
-                    style={{
-                      backgroundColor: active ? "var(--accent)" : "var(--bg-control)",
-                      color: active ? "#fff" : "var(--text-secondary)",
-                    }}
-                  >
-                    {activeConnCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                {section.title}
+              </div>
+              <div className="space-y-0.5">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activePage === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelect(item.id)}
+                      className="w-full flex items-center justify-between px-2.5 py-[7px] rounded-[7px] text-[13px] transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : undefined,
+                        color: active ? "var(--accent)" : "var(--text-secondary)",
+                        fontWeight: active ? 600 : 500,
+                      }}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === "chains" && activeConnCount > 0 && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.2 rounded-full font-semibold tabular-nums"
+                          style={{
+                            backgroundColor: active ? "var(--accent)" : "var(--bg-control)",
+                            color: active ? "#fff" : "var(--text-secondary)",
+                          }}
+                        >
+                          {activeConnCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
       </div>
 
       {/* Bottom Subscription & Security Cards */}
-      <div className="space-y-2.5">
+      <div className="space-y-2">
         {/* Compact Active Subscription Card */}
         <div
-          className="p-3 rounded-xl border text-[11px] space-y-2"
+          className="p-2.5 rounded-[10px] border text-[11px] space-y-2"
           style={{
             backgroundColor: "var(--bg-subtle)",
             borderColor: "var(--border-hairline)",
@@ -259,7 +337,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Bottom Security Card */}
         <div
-          className="p-3 rounded-xl border text-[11px] space-y-1.5"
+          className="p-2.5 rounded-[10px] border text-[11px] space-y-1.5"
           style={{
             backgroundColor: "var(--bg-subtle)",
             borderColor: "var(--border-hairline)",
