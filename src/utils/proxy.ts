@@ -158,9 +158,22 @@ export interface GoogleNodeRecommendation {
   crossRegion: boolean;
   unavailable: boolean;
   bothOk: boolean;
+  apiOk: boolean;
+  allOk: boolean;
+  stable: boolean;
+  isUdp: boolean;
+  jitterMs: number | null;
   delayMs: number | null;
   probe: GoogleNodeProbe | null;
   historyScore: number | null;
+}
+
+export function isUdpProtocolNode(nodeName: string, nodeType?: string): boolean {
+  const t = (nodeType ?? "").trim().toLowerCase();
+  if (t.includes("hysteria") || t.includes("tuic") || t.includes("wireguard") || t.includes("quic")) {
+    return true;
+  }
+  return /(?:^|[\s\-_|🚀])hy[12]?(?:[\s\-_\d]|$)|hysteria|tuic/i.test(nodeName);
 }
 
 export function isInfoOrMetaNode(name: string, nodeType?: string): boolean {
@@ -218,8 +231,10 @@ export function getGoogleCandidateNodes(
     }
   }
 
-  const ordered = regionPref === "us" ? [...usNodes, ...otherNodes] : [...usNodes, ...otherNodes];
-  return ordered.slice(0, 40);
+  if (regionPref === "us") {
+    return usNodes.slice(0, 40);
+  }
+  return [...usNodes, ...otherNodes].slice(0, 40);
 }
 
 function getEffectiveDelay(
@@ -227,7 +242,7 @@ function getEffectiveDelay(
   node: ProxyNode | undefined
 ): number | null {
   if (probe) {
-    return probe.googleDelayMs ?? probe.geminiDelayMs ?? node?.delay ?? null;
+    return probe.apiDelayMs ?? probe.googleDelayMs ?? probe.geminiDelayMs ?? node?.delay ?? null;
   }
   return node?.delay ?? null;
 }
@@ -267,94 +282,109 @@ export function rankGoogleFriendlyNodes(params: {
 
     const region = detectNodeRegion(nodeName);
     if (region.restricted) continue;
+    if (regionPref === "us" && region.code !== "US") continue;
 
     let regionScore = 0;
-    let crossRegion = false;
+    const crossRegion = false;
     if (regionPref === "us") {
-      if (region.code === "US") {
-        regionScore = 34;
-      } else if (region.code !== "OTHER") {
-        regionScore = 14;
-        crossRegion = true;
-      } else {
-        regionScore = 8;
-        crossRegion = true;
-      }
+      regionScore = 18;
     } else {
       switch (region.code) {
         case "US":
-          regionScore = 28;
+          regionScore = 18;
           break;
         case "JP":
         case "SG":
         case "TW":
-          regionScore = 26;
+          regionScore = 16;
           break;
         case "KR":
         case "CA":
         case "AU":
-          regionScore = 24;
+          regionScore = 15;
           break;
         case "UK":
         case "DE":
         case "NL":
-          regionScore = 22;
+          regionScore = 14;
           break;
         case "MY":
-          regionScore = 20;
+          regionScore = 12;
           break;
         default:
-          regionScore = 14;
+          regionScore = 10;
           break;
       }
     }
 
     const probe = probeMap[nodeName] ?? null;
     const delayMs = getEffectiveDelay(probe, node);
+    const isUdp = isUdpProtocolNode(nodeName, node?.nodeType);
     let probeOrDelayScore = 0;
     let unavailable = false;
     let bothOk = false;
+    let apiOk = false;
+    let allOk = false;
+    let stable = false;
+    let jitterMs: number | null = null;
 
     if (probe) {
-      if (probe.googleOk && probe.geminiOk) {
-        bothOk = true;
-        const d = probe.googleDelayMs ?? probe.geminiDelayMs ?? 999;
-        const latencyBonus =
-          d < 180 ? 16 : d < 280 ? 12 : d < 420 ? 8 : d < 650 ? 4 : 0;
-        probeOrDelayScore = 42 + latencyBonus;
+      apiOk = Boolean(probe.apiOk);
+      bothOk = Boolean(probe.googleOk && probe.geminiOk);
+      allOk = Boolean(probe.googleOk && probe.geminiOk && probe.apiOk);
+      stable = Boolean(probe.stable);
+      jitterMs = probe.jitterMs ?? null;
+
+      if (allOk) {
+        probeOrDelayScore = 44;
+      } else if (probe.googleOk && apiOk) {
+        probeOrDelayScore = 28;
+      } else if (bothOk) {
+        probeOrDelayScore = 14;
       } else if (probe.googleOk) {
-        probeOrDelayScore = 18;
+        probeOrDelayScore = 8;
       } else {
-        probeOrDelayScore = -50;
+        probeOrDelayScore = -60;
         unavailable = true;
+      }
+
+      if (probe.googleOk) {
+        probeOrDelayScore += stable ? 8 : -10;
+        const d = probe.apiDelayMs ?? probe.googleDelayMs ?? 999;
+        const latencyBonus =
+          d < 200 ? 10 : d < 320 ? 7 : d < 500 ? 4 : d < 800 ? 1 : 0;
+        probeOrDelayScore += latencyBonus;
       }
     } else {
       const d = node?.delay ?? null;
       if (d === null) {
-        probeOrDelayScore = 10;
+        probeOrDelayScore = 8;
       } else if (d <= 0) {
         probeOrDelayScore = -30;
       } else if (d < 200) {
-        probeOrDelayScore = 24;
+        probeOrDelayScore = 20;
       } else if (d < 350) {
-        probeOrDelayScore = 18;
+        probeOrDelayScore = 15;
       } else if (d < 600) {
-        probeOrDelayScore = 12;
+        probeOrDelayScore = 10;
       } else {
-        probeOrDelayScore = 6;
+        probeOrDelayScore = 5;
       }
     }
 
-    const residentialBonus = region.residentialHint ? 8 : 0;
+    const protocolBonus = isUdp ? -10 : 4;
+    const residentialBonus = region.residentialHint ? 6 : 0;
     const historyScore = historyScoreMap.get(nodeName) ?? null;
     let purityBonus = 0;
     if (historyScore !== null) {
-      if (historyScore >= 85) purityBonus = 10;
-      else if (historyScore >= 65) purityBonus = 4;
-      else if (historyScore < 40) purityBonus = -22;
+      if (historyScore >= 85) purityBonus = 14;
+      else if (historyScore >= 70) purityBonus = 6;
+      else if (historyScore < 40) purityBonus = -30;
+      else if (historyScore < 55) purityBonus = -18;
     }
 
-    const rawScore = regionScore + probeOrDelayScore + residentialBonus + purityBonus;
+    const rawScore =
+      regionScore + probeOrDelayScore + protocolBonus + residentialBonus + purityBonus;
     const score = Math.max(0, Math.min(100, Math.round(rawScore)));
 
     items.push({
@@ -365,6 +395,11 @@ export function rankGoogleFriendlyNodes(params: {
       crossRegion,
       unavailable,
       bothOk,
+      apiOk,
+      allOk,
+      stable,
+      isUdp,
+      jitterMs,
       delayMs,
       probe,
       historyScore,
@@ -375,11 +410,11 @@ export function rankGoogleFriendlyNodes(params: {
     if (a.unavailable !== b.unavailable) {
       return a.unavailable ? 1 : -1;
     }
-    if (a.bothOk !== b.bothOk) {
-      return a.bothOk ? -1 : 1;
+    if (a.allOk !== b.allOk) {
+      return a.allOk ? -1 : 1;
     }
-    if (regionPref === "us" && a.crossRegion !== b.crossRegion) {
-      return a.crossRegion ? 1 : -1;
+    if (a.apiOk !== b.apiOk) {
+      return a.apiOk ? -1 : 1;
     }
     if (b.score !== a.score) {
       return b.score - a.score;

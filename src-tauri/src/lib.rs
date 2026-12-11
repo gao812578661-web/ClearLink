@@ -663,6 +663,30 @@ pub fn run() {
             });
 
             crate::core::updater::mark_startup_healthy_and_cleanup();
+
+            // Optional background health check for auto-fallback when manual node stalls
+            let fallback_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut consecutive_failures: u8 = 0;
+                let mut last_checked_node: Option<String> = None;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+                    let state = fallback_handle.state::<AppState>();
+                    if state.exiting.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if crate::commands::check_and_fallback_node_if_needed(
+                        &state,
+                        &mut consecutive_failures,
+                        &mut last_checked_node,
+                    )
+                    .await
+                    {
+                        sync_tray_menu(&fallback_handle, &state).await;
+                    }
+                }
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {

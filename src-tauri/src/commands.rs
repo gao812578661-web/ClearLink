@@ -1103,6 +1103,9 @@ pub async fn save_settings(
         state
             .destroy_window_on_close
             .store(settings.destroy_window_on_close, Ordering::Relaxed);
+        state
+            .auto_fallback_node
+            .store(settings.auto_fallback_node, Ordering::Relaxed);
         (prev, cold, hot, was_on)
     };
 
@@ -1114,6 +1117,9 @@ pub async fn save_settings(
                 state
                     .destroy_window_on_close
                     .store(old_settings.destroy_window_on_close, Ordering::Relaxed);
+                state
+                    .auto_fallback_node
+                    .store(old_settings.auto_fallback_node, Ordering::Relaxed);
             }
             let _ = persist_settings(&old_settings);
             let mut rollback_note = String::new();
@@ -1183,6 +1189,153 @@ fn is_preferred_selector_name(name: &str) -> bool {
         || name.contains("代理")
         || name.contains("选择")
         || low.contains("proxy")
+}
+
+pub async fn check_and_fallback_node_if_needed(
+    state: &AppState,
+    consecutive_failures: &mut u8,
+    last_checked_node: &mut Option<String>,
+) -> bool {
+    if !state.auto_fallback_node.load(Ordering::Relaxed) {
+        *consecutive_failures = 0;
+        return false;
+    }
+
+    let (addr, secret, mode, auto_close) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        if guard.child.is_none() || guard.meta.mode == ProxyMode::Direct {
+            *consecutive_failures = 0;
+            return false;
+        }
+        match (
+            guard.controller_addr.clone(),
+            guard.controller_secret.clone(),
+        ) {
+            (Some(a), Some(s)) => (a, s, guard.meta.mode.clone(), guard.settings.auto_close_connection),
+            _ => {
+                *consecutive_failures = 0;
+                return false;
+            }
+        }
+    };
+    let _ = mode;
+
+    let Ok(payload) = clash_api::get_proxies(&addr, &secret).await else {
+        return false;
+    };
+
+    let Some(selector) = payload
+        .groups
+        .iter()
+        .find(|g| g.group_type == "Selector" && is_preferred_selector_name(&g.name))
+        .or_else(|| payload.groups.iter().find(|g| g.group_type == "Selector"))
+    else {
+        return false;
+    };
+
+    let current_now = selector.now.trim().to_string();
+    if current_now.is_empty()
+        || current_now.eq_ignore_ascii_case("DIRECT")
+        || current_now.eq_ignore_ascii_case("REJECT")
+    {
+        *consecutive_failures = 0;
+        return false;
+    }
+
+    if let Some(sub_group) = payload.groups.iter().find(|g| g.name == current_now) {
+        if matches!(
+            sub_group.group_type.as_str(),
+            "URLTest" | "Fallback" | "LoadBalance"
+        ) {
+            *consecutive_failures = 0;
+            return false;
+        }
+    }
+
+    if last_checked_node.as_deref() != Some(current_now.as_str()) {
+        *last_checked_node = Some(current_now.clone());
+        *consecutive_failures = 0;
+    }
+
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(5500))
+        .build()
+    else {
+        return false;
+    };
+
+    let probe_ok = clash_api::test_proxy_url_delay(
+        &client,
+        &addr,
+        &secret,
+        &current_now,
+        "https://www.google.com/generate_204",
+        "204",
+        4000,
+    )
+    .await
+    .is_some();
+
+    if probe_ok {
+        *consecutive_failures = 0;
+        return false;
+    }
+
+    *consecutive_failures = consecutive_failures.saturating_add(1);
+    if *consecutive_failures < 2 {
+        return false;
+    }
+
+    let group_names: HashSet<&str> = payload.groups.iter().map(|g| g.name.as_str()).collect();
+    let auto_sub_target = selector.all.iter().find(|cand| {
+        payload.groups.iter().any(|g| {
+            g.name == **cand && matches!(g.group_type.as_str(), "URLTest" | "Fallback")
+        })
+    });
+
+    let target = if let Some(auto_name) = auto_sub_target {
+        Some(auto_name.clone())
+    } else {
+        let mut best: Option<(String, u64)> = None;
+        for cand in selector
+            .all
+            .iter()
+            .filter(|c| {
+                **c != current_now
+                    && !c.eq_ignore_ascii_case("DIRECT")
+                    && !c.eq_ignore_ascii_case("REJECT")
+                    && !group_names.contains(c.as_str())
+            })
+            .take(12)
+        {
+            if let Ok(delay) = clash_api::test_proxy_delay(&addr, &secret, cand, 3500).await {
+                if delay > 0 && best.as_ref().map_or(true, |(_, d)| delay < *d) {
+                    best = Some((cand.clone(), delay));
+                }
+            }
+        }
+        best.map(|(n, _)| n)
+    };
+
+    let Some(next_node) = target else {
+        return false;
+    };
+
+    if clash_api::select_proxy(&addr, &secret, &selector.name, &next_node)
+        .await
+        .is_ok()
+    {
+        if auto_close {
+            let _ = clash_api::close_all_connections(&addr, &secret).await;
+        }
+        *consecutive_failures = 0;
+        *last_checked_node = Some(next_node);
+        return true;
+    }
+
+    false
 }
 
 fn resolve_primary_leaf_node(payload: &ProxiesPayload) -> Option<String> {

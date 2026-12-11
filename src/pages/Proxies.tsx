@@ -365,7 +365,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
       )}
 
       {/* Google / Gemini Friendly Recommendations */}
-      {recommendGroup && topRecommendations.length > 0 && (
+      {recommendGroup && (topRecommendations.length > 0 || regionPref === "us") && (
         <div className="mac-card p-3.5 shrink-0 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -377,7 +377,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="text-[12px] font-semibold flex items-center gap-1.5">
-                  <span>Google / Gemini 友好节点推荐</span>
+                  <span>Google / Gemini / AI 友好节点推荐</span>
                   <span
                     className="text-[10px] px-1.5 py-0.2 rounded font-medium"
                     style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}
@@ -387,10 +387,10 @@ export const Proxies: React.FC<ProxiesProps> = ({
                 </div>
                 <div className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>
                   {probingGoogle
-                    ? `正在并发实测 ${candidateNodes.length} 个候选节点的 Google 204 与 Gemini 入口...`
+                    ? `正在并发实测 ${candidateNodes.length} 个候选节点的 Google 204、Gemini 200、AI API 与双包稳定性...`
                     : probedInCandidatesCount > 0
-                    ? `已实测 ${probedInCandidatesCount} 个候选节点（支持美区账号优先与跨区补位）`
-                    : "基于地区与历史 IP 评分初筛 · 点击「实测优选」验证 Google 204 与 Gemini"}
+                    ? `已实测 ${probedInCandidatesCount} 个候选节点（含 googleapis 真实 API 与抖动检测）`
+                    : "基于地区、协议稳定性与历史 IP 评分初筛 · 点击「实测优选」验证真实 AI API"}
                 </div>
               </div>
             </div>
@@ -411,7 +411,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
                     color: regionPref === "us" ? "var(--text-primary)" : "var(--text-secondary)",
                   }}
                 >
-                  美区优先
+                  仅美区
                 </button>
                 <button
                   type="button"
@@ -452,6 +452,26 @@ export const Proxies: React.FC<ProxiesProps> = ({
           </div>
 
           {recExpanded && (
+            topRecommendations.length === 0 && regionPref === "us" ? (
+              <div
+                className="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  borderColor: "var(--border-hairline)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <span>当前策略组未检测到美区节点（「仅美区」模式下不混排其他地区节点）</span>
+                <button
+                  type="button"
+                  onClick={() => handleChangeRegionPref("all")}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer hover:opacity-85"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                >
+                  切换至全区综合 →
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               {topRecommendations.map((rec, idx) => {
                 const isRecActive =
@@ -484,9 +504,12 @@ export const Proxies: React.FC<ProxiesProps> = ({
                           >
                             {rec.region.label}
                           </span>
-                          {rec.crossRegion && (
-                            <span className="text-[10px] px-1.5 py-0 rounded font-medium bg-amber-500/15 text-amber-500">
-                              跨区备选
+                          {rec.isUdp && (
+                            <span
+                              title="Hysteria / TUIC 等 UDP 协议在 AI 长连接场景易受运营商 QoS 限流影响"
+                              className="text-[10px] px-1.5 py-0 rounded font-medium bg-amber-500/15 text-amber-500"
+                            >
+                              UDP·易抖动
                             </span>
                           )}
                           {rec.region.residentialHint && (
@@ -521,13 +544,18 @@ export const Proxies: React.FC<ProxiesProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-[10px] truncate">
                         {rec.probe ? (
-                          rec.bothOk ? (
+                          rec.allOk ? (
                             <span className="text-emerald-500 font-medium">
-                              Google 204 ✓ · Gemini ✓{rec.delayMs ? ` · ${rec.delayMs}ms` : ""}
+                              AI API ✓ · Gemini ✓{rec.stable ? " · 稳定" : " · 有抖动"}
+                              {rec.delayMs ? ` · ${rec.delayMs}ms` : ""}
+                            </span>
+                          ) : rec.probe.apiOk ? (
+                            <span className="text-amber-500 font-medium">
+                              AI API ✓ · Gemini 网页受限{rec.delayMs ? ` · ${rec.delayMs}ms` : ""}
                             </span>
                           ) : rec.probe.googleOk ? (
                             <span className="text-amber-500 font-medium">
-                              Google ✓ · Gemini 受限/超时
+                              AI API 拦截/超时（Antigravity 易报错）
                             </span>
                           ) : (
                             <span className="text-red-500 font-medium">Google 拦截/超时</span>
@@ -563,6 +591,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
                 );
               })}
             </div>
+            )
           )}
         </div>
       )}
@@ -578,7 +607,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
             const isMeta = isInfoOrMetaNode(nodeName, info?.nodeType);
             const regionInfo = isMeta ? null : detectNodeRegion(nodeName);
             const probe = googleProbes[nodeName];
-            const isGoogleFriendly = Boolean(probe?.googleOk && probe?.geminiOk);
+            const isGoogleFriendly = Boolean(probe?.googleOk && probe?.geminiOk && probe?.apiOk);
             const isTopCandidate = !probe && topCandidateSet.has(nodeName);
             return (
               <div

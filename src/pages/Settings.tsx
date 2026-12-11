@@ -131,6 +131,11 @@ export const Settings: React.FC<SettingsProps> = ({
           desc: "切节点后立即中断旧链路，防止长连接滞留在原节点",
         },
         {
+          key: "autoFallbackNode",
+          title: "节点不可用时自动切换（故障转移）",
+          desc: "后台巡检当前手动节点，连续 2 次超时后自动切回「自动选择」组或最快可用节点",
+        },
+        {
           key: "autoRestoreSysproxy",
           title: "退出时自动还原系统代理",
           desc: "开启代理前备份原注册表配置，关闭或退出程序时恢复，避免断网",

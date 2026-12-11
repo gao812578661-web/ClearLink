@@ -357,7 +357,7 @@ pub async fn reload_config(
     Ok(())
 }
 
-async fn test_proxy_url_delay(
+pub(crate) async fn test_proxy_url_delay(
     client: &reqwest::Client,
     addr: &str,
     secret: &str,
@@ -430,7 +430,7 @@ pub async fn probe_google_nodes(
         let sec_s = secret.to_string();
         handles.push(tokio::spawn(async move {
             let _guard = permit.acquire_owned().await.ok();
-            let google_delay_ms = test_proxy_url_delay(
+            let g1 = test_proxy_url_delay(
                 &c,
                 &addr_s,
                 &sec_s,
@@ -440,23 +440,69 @@ pub async fn probe_google_nodes(
                 timeout_ms,
             )
             .await;
-            let google_ok = google_delay_ms.is_some();
+            let google_ok = g1.is_some();
 
-            let gemini_delay_ms = if google_ok {
-                test_proxy_url_delay(
-                    &c,
-                    &addr_s,
-                    &sec_s,
-                    &node_name,
-                    "https://gemini.google.com/",
-                    "200-399",
-                    timeout_ms,
+            let (gemini_delay_ms, genai_delay_ms, cloudcode_delay_ms, g2) = if google_ok {
+                tokio::join!(
+                    test_proxy_url_delay(
+                        &c,
+                        &addr_s,
+                        &sec_s,
+                        &node_name,
+                        "https://gemini.google.com/",
+                        "200",
+                        timeout_ms,
+                    ),
+                    test_proxy_url_delay(
+                        &c,
+                        &addr_s,
+                        &sec_s,
+                        &node_name,
+                        "https://generativelanguage.googleapis.com/",
+                        "200/404",
+                        timeout_ms,
+                    ),
+                    test_proxy_url_delay(
+                        &c,
+                        &addr_s,
+                        &sec_s,
+                        &node_name,
+                        "https://cloudcode-pa.googleapis.com/",
+                        "200/404",
+                        timeout_ms,
+                    ),
+                    test_proxy_url_delay(
+                        &c,
+                        &addr_s,
+                        &sec_s,
+                        &node_name,
+                        "https://www.google.com/generate_204",
+                        "204",
+                        timeout_ms,
+                    )
                 )
-                .await
             } else {
-                None
+                (None, None, None, None)
             };
+
             let gemini_ok = gemini_delay_ms.is_some();
+            let api_ok = genai_delay_ms.is_some() && cloudcode_delay_ms.is_some();
+            let api_delay_ms = match (cloudcode_delay_ms, genai_delay_ms) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                _ => None,
+            };
+            let google_delay_ms = match (g1, g2) {
+                (Some(a), Some(b)) => Some((a + b) / 2),
+                (Some(a), None) => Some(a),
+                _ => None,
+            };
+            let jitter_ms = match (g1, g2) {
+                (Some(a), Some(b)) => Some(a.abs_diff(b)),
+                _ => None,
+            };
+            let stable = g1.is_some() && g2.is_some() && jitter_ms.map(|j| j <= 250).unwrap_or(false);
 
             GoogleNodeProbe {
                 node_name,
@@ -464,6 +510,10 @@ pub async fn probe_google_nodes(
                 google_delay_ms,
                 gemini_ok,
                 gemini_delay_ms,
+                api_ok,
+                api_delay_ms,
+                stable,
+                jitter_ms,
             }
         }));
     }
