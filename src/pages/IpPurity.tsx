@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -8,14 +8,36 @@ import {
   AlertTriangle,
   History,
   Server,
+  Copy,
+  Check,
 } from "lucide-react";
-import type { PurityReport, ScoreDeduction } from "../types";
+import type {
+  GoogleNodeProbe,
+  GoogleRegionPref,
+  ProxiesPayload,
+  PurityReport,
+  QuickIpInfo,
+  ScoreDeduction,
+} from "../types";
 import { formatTime, gradeLabel, scoreColor } from "../utils/format";
+import { pickDefaultGroup, resolveProxyChain } from "../utils/proxy";
+import { AiNodeRecommendCard } from "../components/AiNodeRecommendCard";
 
 interface IpPurityProps {
   reports: PurityReport[];
   busy: boolean;
+  coreRunning: boolean;
+  proxies: ProxiesPayload | null;
+  selectedGroupName: string;
+  quickIp: QuickIpInfo | null;
+  switchingProxy: boolean;
+  googleProbes: Record<string, GoogleNodeProbe>;
+  regionPref: GoogleRegionPref;
+  probingGoogle: boolean;
   onRunCheck: (compareDirect: boolean) => Promise<void>;
+  onChangeRegionPref: (pref: GoogleRegionPref) => void;
+  onProbeGoogleNodes: (nodes: string[]) => Promise<void>;
+  onSelectNode: (group: string, node: string) => Promise<void>;
 }
 
 const RING_R = 44;
@@ -88,37 +110,108 @@ const DeductionList: React.FC<{
   );
 };
 
-function googleProbeTag(status: string): { text: string; bg: string; color: string } {
+function googleProbeTag(status: string): { text: string; className: string } {
   if (status === "ok") {
-    return { text: "Google 连通正常", bg: "rgba(40, 205, 65, 0.14)", color: "#15803d" };
+    return {
+      text: "Google 连通正常",
+      className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+    };
   }
   if (status === "blocked") {
-    return { text: "Google 触发拦截", bg: "rgba(255, 59, 48, 0.14)", color: "#dc2626" };
+    return {
+      text: "Google 触发拦截",
+      className: "bg-red-500/15 text-red-600 dark:text-red-400",
+    };
   }
-  return { text: "Google 探测超时", bg: "rgba(255, 149, 0, 0.15)", color: "#b45309" };
+  return {
+    text: "Google 探测超时",
+    className: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  };
 }
 
-function geminiProbeTag(status: string): { text: string; bg: string; color: string } {
+function geminiProbeTag(status: string): { text: string; className: string } {
   if (status === "supported") {
-    return { text: "Gemini 可用", bg: "rgba(40, 205, 65, 0.14)", color: "#15803d" };
+    return {
+      text: "Gemini 可用",
+      className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+    };
   }
   if (status === "unsupported_region") {
-    return { text: "Gemini 地区不支持", bg: "rgba(255, 59, 48, 0.14)", color: "#dc2626" };
+    return {
+      text: "Gemini 地区不支持",
+      className: "bg-red-500/15 text-red-600 dark:text-red-400",
+    };
   }
   if (status === "blocked") {
-    return { text: "Gemini 入口被拒", bg: "rgba(255, 59, 48, 0.14)", color: "#dc2626" };
+    return {
+      text: "Gemini 入口被拒",
+      className: "bg-red-500/15 text-red-600 dark:text-red-400",
+    };
   }
-  return { text: "Gemini 探测超时", bg: "rgba(255, 149, 0, 0.15)", color: "#b45309" };
+  return {
+    text: "Gemini 探测超时",
+    className: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  };
 }
 
 export const IpPurity: React.FC<IpPurityProps> = ({
   reports,
   busy,
+  coreRunning,
+  proxies,
+  selectedGroupName,
+  quickIp,
+  switchingProxy,
+  googleProbes,
+  regionPref,
+  probingGoogle,
   onRunCheck,
+  onChangeRegionPref,
+  onProbeGoogleNodes,
+  onSelectNode,
 }) => {
   const [compareDirect, setCompareDirect] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [copiedIp, setCopiedIp] = useState(false);
   const prevLatestIdRef = useRef<string | null>(reports[0]?.id ?? null);
+
+  const groups = proxies?.groups ?? [];
+  const activeGroup = useMemo(() => {
+    if (groups.length === 0) return null;
+    return (
+      groups.find((g) => g.name === selectedGroupName) ?? pickDefaultGroup(groups)
+    );
+  }, [groups, selectedGroupName]);
+
+  const firstSelector = useMemo(
+    () => groups.find((g) => g.groupType === "Selector") ?? null,
+    [groups]
+  );
+
+  const primaryGroup = useMemo(() => pickDefaultGroup(groups), [groups]);
+  const primaryChain = useMemo(
+    () => resolveProxyChain(proxies, primaryGroup?.name ?? ""),
+    [proxies, primaryGroup?.name]
+  );
+
+  const recommendGroup = useMemo(() => {
+    if (!activeGroup) return firstSelector;
+    return activeGroup.groupType === "Selector"
+      ? activeGroup
+      : firstSelector ?? activeGroup;
+  }, [activeGroup, firstSelector]);
+
+  const effectiveLeafName = primaryChain.leafName || primaryGroup?.now || "";
+
+  const handleCopyIp = async (ip: string) => {
+    try {
+      await navigator.clipboard.writeText(ip);
+      setCopiedIp(true);
+      window.setTimeout(() => setCopiedIp(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     const latestId = reports[0]?.id ?? null;
@@ -141,6 +234,30 @@ export const IpPurity: React.FC<IpPurityProps> = ({
   const ggBadge = gg ? gradeLabel(gg.grade) : null;
   const gTag = gg ? googleProbeTag(gg.googleStatus) : null;
   const gemTag = gg ? geminiProbeTag(gg.geminiStatus) : null;
+
+  const isStaleExitIp = Boolean(
+    activeReport &&
+      selectedId === null &&
+      quickIp?.ip &&
+      activeReport.exitIp &&
+      quickIp.ip !== activeReport.exitIp &&
+      !busy
+  );
+
+  const visibleSources = useMemo(() => {
+    if (!activeReport) return [];
+    const active = activeReport.sources.filter((s) => s.status !== "skipped");
+    return active.length > 0 ? active : activeReport.sources;
+  }, [activeReport]);
+
+  const skippedProviders = useMemo(() => {
+    if (!activeReport) return [];
+    const active = activeReport.sources.filter((s) => s.status !== "skipped");
+    if (active.length === 0) return [];
+    return activeReport.sources
+      .filter((s) => s.status === "skipped")
+      .map((s) => s.provider);
+  }, [activeReport]);
 
   const flagItems = activeReport
     ? [
@@ -189,15 +306,51 @@ export const IpPurity: React.FC<IpPurityProps> = ({
       </div>
 
       {!activeReport ? (
-        <div className="mac-card p-10 text-center space-y-3">
-          <ShieldCheck className="w-10 h-10 mx-auto opacity-35" />
-          <div className="text-[15px] font-semibold">尚无检测记录</div>
-          <p className="text-[12px] max-w-md mx-auto" style={{ color: "var(--text-secondary)" }}>
-            点击右上角「开始深度体检」，Shadowrocket 会向多个独立风控与 IP 画像数据源并发请求，自动给出 0-100 纯净度评分。
-          </p>
-        </div>
+        <>
+          <div className="mac-card p-10 text-center space-y-3">
+            <ShieldCheck className="w-10 h-10 mx-auto opacity-35" />
+            <div className="text-[15px] font-semibold">尚无检测记录</div>
+            <p className="text-[12px] max-w-md mx-auto" style={{ color: "var(--text-secondary)" }}>
+              点击右上角「开始深度体检」，ClearLink 会向多个独立风控与 IP 画像数据源并发请求，自动给出 0-100 纯净度评分。
+            </p>
+          </div>
+          {coreRunning && recommendGroup && (
+            <AiNodeRecommendCard
+              proxies={proxies}
+              recommendGroup={recommendGroup}
+              effectiveLeafName={effectiveLeafName}
+              purityReports={reports}
+              googleProbes={googleProbes}
+              regionPref={regionPref}
+              probingGoogle={probingGoogle}
+              switchingProxy={switchingProxy}
+              onChangeRegionPref={onChangeRegionPref}
+              onProbeGoogleNodes={onProbeGoogleNodes}
+              onSelectNode={onSelectNode}
+            />
+          )}
+        </>
       ) : (
         <>
+          {isStaleExitIp && quickIp && (
+            <div className="px-4 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-[12px] bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  检测到实时出口 IP 已变为 <strong className="font-mono">{quickIp.ip}</strong>（当前报告为 <strong className="font-mono">{activeReport.exitIp}</strong>）
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleTriggerCheck}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                立即重检
+              </button>
+            </div>
+          )}
+
           {/* Dual Score Gauges Row */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* General IP Purity Card */}
@@ -256,29 +409,21 @@ export const IpPurity: React.FC<IpPurityProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {gemTag && (
-                      <span
-                        className="px-2 py-0.5 rounded-md text-[10px] font-semibold"
-                        style={{ backgroundColor: gemTag.bg, color: gemTag.color }}
-                      >
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${gemTag.className}`}>
                         {gemTag.text}
                       </span>
                     )}
                     {gTag && (
-                      <span
-                        className="px-2 py-0.5 rounded-md text-[10px] font-semibold"
-                        style={{ backgroundColor: gTag.bg, color: gTag.color }}
-                      >
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${gTag.className}`}>
                         {gTag.text}
                       </span>
                     )}
                     <span
-                      className="px-2 py-0.5 rounded-md text-[10px] font-semibold"
-                      style={{
-                        backgroundColor: gg.countryMismatch
-                          ? "rgba(255, 149, 0, 0.15)"
-                          : "rgba(40, 205, 65, 0.14)",
-                        color: gg.countryMismatch ? "#b45309" : "#15803d",
-                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                        gg.countryMismatch
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                          : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                      }`}
                     >
                       {gg.countryMismatch ? "多库国家存在分歧" : `多库归属一致 (${gg.countryCode || "-"})`}
                     </span>
@@ -306,14 +451,42 @@ export const IpPurity: React.FC<IpPurityProps> = ({
             )}
           </div>
 
+          {/* Google / Gemini / AI Friendly Node Recommendations */}
+          {coreRunning && recommendGroup && (
+            <AiNodeRecommendCard
+              proxies={proxies}
+              recommendGroup={recommendGroup}
+              effectiveLeafName={effectiveLeafName}
+              purityReports={reports}
+              googleProbes={googleProbes}
+              regionPref={regionPref}
+              probingGoogle={probingGoogle}
+              switchingProxy={switchingProxy}
+              onChangeRegionPref={onChangeRegionPref}
+              onProbeGoogleNodes={onProbeGoogleNodes}
+              onSelectNode={onSelectNode}
+            />
+          )}
+
           {/* Network Attribution & Leakage Row */}
           <div className="mac-card p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-2">
               <div className="text-[12px] font-semibold" style={{ color: "var(--text-secondary)" }}>
                 出口地址与归属
               </div>
-              <div className="text-[18px] font-bold font-mono selectable">
-                {activeReport.exitIp}
+              <div className="flex items-center gap-2">
+                <span className="text-[18px] font-bold font-mono selectable">
+                  {activeReport.exitIp}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyIp(activeReport.exitIp)}
+                  title="复制出口 IP"
+                  className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  style={{ color: copiedIp ? "#28cd41" : "var(--text-tertiary)" }}
+                >
+                  {copiedIp ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
               </div>
               <div className="text-[12px] space-y-1" style={{ color: "var(--text-secondary)" }}>
                 <div>地理位置：{activeReport.country} {activeReport.city}</div>
@@ -360,13 +533,11 @@ export const IpPurity: React.FC<IpPurityProps> = ({
                 {flagItems.map((f) => (
                   <span
                     key={f.label}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium"
-                    style={{
-                      backgroundColor: f.hit
-                        ? "rgba(255, 59, 48, 0.14)"
-                        : "rgba(40, 205, 65, 0.12)",
-                      color: f.hit ? "#dc2626" : "#15803d",
-                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                      f.hit
+                        ? "bg-red-500/15 text-red-600 dark:text-red-400"
+                        : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                    }`}
                   >
                     {f.hit ? <XCircle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
                     {f.label}
@@ -460,16 +631,16 @@ export const IpPurity: React.FC<IpPurityProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-                  {activeReport.sources.map((src) => (
+                  {visibleSources.map((src) => (
                     <tr key={src.provider}>
                       <td className="py-2.5 px-4 font-semibold">{src.provider}</td>
                       <td className="py-2.5 px-4 text-[11px]">
                         {src.status === "ok" ? (
-                          <span className="text-emerald-500 font-medium">成功 · {src.latencyMs} ms</span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">成功 · {src.latencyMs} ms</span>
                         ) : src.status === "skipped" ? (
                           <span style={{ color: "var(--text-tertiary)" }}>未配置 Key</span>
                         ) : (
-                          <span className="text-red-500">请求失败</span>
+                          <span className="text-red-600 dark:text-red-400">请求失败</span>
                         )}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-[11px]">
@@ -504,6 +675,14 @@ export const IpPurity: React.FC<IpPurityProps> = ({
                 </tbody>
               </table>
             </div>
+            {skippedProviders.length > 0 && (
+              <div
+                className="px-4 py-2 border-t text-[11px]"
+                style={{ borderColor: "var(--border-hairline)", color: "var(--text-tertiary)" }}
+              >
+                已跳过未配置 API Key 的可选数据源：{skippedProviders.join(" / ")}（可在「安全设置」配置后启用）
+              </div>
+            )}
           </div>
 
           {/* History List */}

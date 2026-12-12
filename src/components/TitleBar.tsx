@@ -59,7 +59,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               type="button"
               onClick={onOpenPurity}
-              title={`Google 账号：${latestPurity.googleGemini.accountAdvice} · Gemini：${latestPurity.googleGemini.geminiNote}`}
+              title={
+                checkingPurity
+                  ? "正在更新 Google / Gemini 与 IP 纯净度评分..."
+                  : `Google 账号：${latestPurity.googleGemini.accountAdvice} · Gemini：${latestPurity.googleGemini.geminiNote}`
+              }
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
               style={{
                 backgroundColor: "var(--bg-subtle)",
@@ -68,7 +72,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               }}
             >
               <span
-                className="w-2 h-2 rounded-full shrink-0"
+                className={`w-2 h-2 rounded-full shrink-0 ${checkingPurity ? "animate-pulse" : ""}`}
                 style={{ backgroundColor: scoreColor(latestPurity.googleGemini.score) }}
               />
               <span>Google/Gemini {latestPurity.googleGemini.score}</span>
@@ -81,6 +85,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               >
                 {gradeLabel(latestPurity.googleGemini.grade).text}
               </span>
+              {checkingPurity && (
+                <RefreshCw className="w-2.5 h-2.5 animate-spin opacity-70 shrink-0" />
+              )}
             </button>
           ) : (
             <button
