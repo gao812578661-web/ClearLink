@@ -126,6 +126,7 @@ export const App: React.FC = () => {
   const [chainsPaused, setChainsPaused] = useState(false);
   const [frozenChainsStream, setFrozenChainsStream] = useState<ClashConnectionsStream | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -971,8 +972,13 @@ export const App: React.FC = () => {
     runAction(
       "profile",
       async () => {
-        await api.refreshProfile(id);
-        await refreshAll();
+        setRefreshingProfileId(id);
+        try {
+          await api.refreshProfile(id);
+          await refreshAll();
+        } finally {
+          setRefreshingProfileId(null);
+        }
       },
       "订阅已更新"
     );
@@ -1004,7 +1010,7 @@ export const App: React.FC = () => {
         activeConnCount={stream.connections.length}
         memoryBytes={coreMemory ?? stream.memory}
         activeProfile={activeProfile}
-        refreshingProfile={busyAction === "profile"}
+        refreshingProfile={Boolean(activeProfile && refreshingProfileId === activeProfile.id)}
         onRefreshProfile={handleRefreshProfile}
       />
 
@@ -1146,7 +1152,8 @@ export const App: React.FC = () => {
             <Profiles
               profiles={profiles}
               status={status}
-              busy={busyAction !== null}
+              busy={busyAction === "profile"}
+              refreshingProfileId={refreshingProfileId}
               onImportRemote={(name, url, intervalHours) =>
                 runActionBool("profile", async () => {
                   await api.importRemoteProfile(name, url, intervalHours);
@@ -1165,18 +1172,26 @@ export const App: React.FC = () => {
                   await refreshAll();
                 }, "已生成安全直连示例配置")
               }
-              onRefresh={(id) =>
-                runAction("profile", async () => {
-                  await api.refreshProfile(id);
-                  await refreshAll();
-                }, "订阅已更新")
-              }
-              onSetInterval={(id, intervalHours) =>
-                runActionBool("profile", async () => {
-                  await api.setProfileUpdateInterval(id, intervalHours);
-                  await refreshAll();
-                }, intervalHours > 0 ? `已设为每 ${intervalHours} 小时自动更新` : "已关闭自动更新")
-              }
+              onRefresh={handleRefreshProfile}
+              onSetInterval={async (id, intervalHours) => {
+                if (!isTauriEnv()) {
+                  showToast("当前处于浏览器预览模式，请在桌面端运行", true);
+                  return false;
+                }
+                try {
+                  const updated = await api.setProfileUpdateInterval(id, intervalHours);
+                  setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                  showToast(
+                    intervalHours > 0
+                      ? `已设为每 ${intervalHours} 小时自动更新`
+                      : "已关闭自动更新"
+                  );
+                  return true;
+                } catch (err) {
+                  showToast(String(err), true);
+                  return false;
+                }
+              }}
               onActivate={(id) =>
                 runAction("profile", async () => {
                   const s = await api.activateProfile(id);
@@ -1197,12 +1212,26 @@ export const App: React.FC = () => {
                   await refreshAll();
                 }, "配置已保存并校验通过")
               }
-              onRename={(id, newName) =>
-                runActionBool("profile", async () => {
-                  await api.renameProfile(id, newName);
-                  await refreshAll();
-                }, "配置已重命名")
-              }
+              onRename={async (id, newName) => {
+                if (!isTauriEnv()) {
+                  showToast("当前处于浏览器预览模式，请在桌面端运行", true);
+                  return false;
+                }
+                try {
+                  const updated = await api.renameProfile(id, newName);
+                  setProfiles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                  setStatus((prev) =>
+                    prev && prev.activeProfileId === updated.id
+                      ? { ...prev, activeProfileName: updated.name }
+                      : prev
+                  );
+                  showToast("配置已重命名");
+                  return true;
+                } catch (err) {
+                  showToast(String(err), true);
+                  return false;
+                }
+              }}
               onUpdateUrl={(id, newUrl, refreshNow) =>
                 runActionBool(
                   "profile",
@@ -1226,7 +1255,12 @@ export const App: React.FC = () => {
             <Settings
               settings={settings}
               status={status}
-              busy={busyAction !== null}
+              busy={
+                busyAction === "settings" ||
+                busyAction === "downloadCore" ||
+                busyAction === "privacy" ||
+                busyAction === "relaunch"
+              }
               onSave={(next) =>
                 runAction("settings", async () => {
                   const saved = await api.saveSettings(next);
