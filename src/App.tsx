@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauriEnv, winShowAndFocus } from "./api/tauri";
+import { pickDefaultGroup, resolveProxyChain } from "./utils/proxy";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Dashboard } from "./pages/Dashboard";
@@ -41,6 +42,9 @@ const EMPTY_STREAM: ClashConnectionsStream = {
   connections: [],
 };
 
+const AUTO_PURITY_COOLDOWN_MS = 10 * 60 * 1000;
+const VISIBILITY_REFRESH_COOLDOWN_MS = 30 * 1000;
+
 export const App: React.FC = () => {
   const [page, setPage] = useState<PageId>("dashboard");
   const [status, setStatus] = useState<CoreStatus | null>(null);
@@ -72,11 +76,26 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updatePhase, setUpdatePhase] = useState<"checking" | "installing" | "restarting" | null>(null);
+  const [autoPurityChecking, setAutoPurityChecking] = useState(false);
 
   const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
   const ipReqSeqRef = useRef(0);
   const prevActiveProfileIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
+  const autoDelayInFlightRef = useRef(false);
+  const autoPurityInFlightRef = useRef(false);
+  const lastOpenRefreshTsRef = useRef(0);
+  const selectedGroupNameRef = useRef(selectedGroupName);
+  selectedGroupNameRef.current = selectedGroupName;
+  const busyActionRef = useRef(busyAction);
+  busyActionRef.current = busyAction;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const curId = status?.activeProfileId ?? null;
@@ -181,8 +200,8 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleProbeQuickIp = useCallback(async () => {
-    if (!isTauriEnv()) return;
+  const handleProbeQuickIp = useCallback(async (): Promise<QuickIpInfo | null> => {
+    if (!isTauriEnv()) return null;
     const seq = ++ipReqSeqRef.current;
     setIpLoading(true);
     setIpError(null);
@@ -190,11 +209,14 @@ export const App: React.FC = () => {
       const info = await api.probeCurrentIp();
       if (seq === ipReqSeqRef.current) {
         setQuickIp(info);
+        return info;
       }
+      return null;
     } catch (err) {
       if (seq === ipReqSeqRef.current) {
         setIpError(String(err));
       }
+      return null;
     } finally {
       if (seq === ipReqSeqRef.current) {
         setIpLoading(false);
@@ -202,38 +224,138 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    if (!isTauriEnv()) return;
-    try {
-      const [s, profs, setts, hist] = await Promise.all([
-        api.getCoreStatus(),
-        api.getProfiles(),
-        api.getSettings(),
-        api.getPurityHistory(),
-      ]);
-      setStatus(s);
-      setProfiles(profs);
-      setSettings(setts);
-      setPurityReports(hist);
-      api.getRules().then(setRules).catch(() => {});
-      if (s.running) {
-        try {
-          const p = await api.getProxies();
-          setProxies(p);
-        } catch {
-          // core might still be booting
+  const runAutoDisplayRefresh = useCallback(
+    async (
+      coreRunning: boolean,
+      proxiesSnap: ProxiesPayload | null,
+      latestReport: PurityReport | null,
+      probedIp: QuickIpInfo | null
+    ) => {
+      if (!isTauriEnv() || !coreRunning) return;
+
+      // 1. Test latency for the currently active leaf node only
+      if (proxiesSnap && !autoDelayInFlightRef.current) {
+        const groups = proxiesSnap.groups ?? [];
+        const targetGroup =
+          groups.find((g) => g.name === selectedGroupNameRef.current) ??
+          pickDefaultGroup(groups);
+        if (targetGroup) {
+          const { leafName } = resolveProxyChain(proxiesSnap, targetGroup.name);
+          const upper = leafName.toUpperCase();
+          if (leafName && upper !== "DIRECT" && upper !== "REJECT" && upper !== "REJECT-DROP") {
+            autoDelayInFlightRef.current = true;
+            void api
+              .testProxyDelay(leafName)
+              .then(() => api.getProxies())
+              .then((updated) => {
+                if (mountedRef.current) {
+                  setProxies(updated);
+                }
+              })
+              .catch(() => {
+                // Silent failure for background refresh
+              })
+              .finally(() => {
+                autoDelayInFlightRef.current = false;
+              });
+          }
         }
-      } else {
-        setProxies(null);
       }
-      void handleProbeQuickIp();
-    } catch (err) {
-      showToast(String(err), true);
-    }
-  }, [handleProbeQuickIp, showToast]);
+
+      // 2. Silently refresh IP purity when missing, exit IP changed, or older than 10 minutes
+      const checkedTs = latestReport ? Date.parse(latestReport.checkedAt) : NaN;
+      const isStale =
+        !latestReport ||
+        !latestReport.googleGemini ||
+        (Boolean(probedIp?.ip) &&
+          Boolean(latestReport.exitIp) &&
+          probedIp!.ip !== latestReport.exitIp) ||
+        Number.isNaN(checkedTs) ||
+        Date.now() - checkedTs >= AUTO_PURITY_COOLDOWN_MS;
+
+      if (isStale && !autoPurityInFlightRef.current && busyActionRef.current !== "purity") {
+        autoPurityInFlightRef.current = true;
+        setAutoPurityChecking(true);
+        void api
+          .runPurityCheck(true)
+          .then((report) => {
+            if (!mountedRef.current) return;
+            setPurityReports((prev) =>
+              [report, ...prev.filter((r) => r.id !== report.id)].slice(0, 30)
+            );
+            const okLatency =
+              report.sources.find((s) => s.status === "ok")?.latencyMs ?? 0;
+            setIpError(null);
+            setQuickIp({
+              ip: report.exitIp,
+              country: report.country,
+              city: report.city,
+              asn: report.asn,
+              isp: report.isp,
+              latencyMs: okLatency,
+              checkedAt: report.checkedAt,
+              viaProxy: true,
+            });
+          })
+          .catch(() => {
+            // Silent failure for background refresh
+          })
+          .finally(() => {
+            autoPurityInFlightRef.current = false;
+            if (mountedRef.current) {
+              setAutoPurityChecking(false);
+            }
+          });
+      }
+    },
+    []
+  );
+
+  const refreshAll = useCallback(
+    async (autoRefreshDisplay = false) => {
+      if (!isTauriEnv()) return;
+      try {
+        const [s, profs, setts, hist] = await Promise.all([
+          api.getCoreStatus(),
+          api.getProfiles(),
+          api.getSettings(),
+          api.getPurityHistory(),
+        ]);
+        setStatus(s);
+        setProfiles(profs);
+        setSettings(setts);
+        setPurityReports(hist);
+        api.getRules().then(setRules).catch(() => {});
+        let latestProxies: ProxiesPayload | null = null;
+        if (s.running) {
+          try {
+            latestProxies = await api.getProxies();
+            setProxies(latestProxies);
+          } catch {
+            // core might still be booting
+          }
+        } else {
+          setProxies(null);
+        }
+        const probedIp = await handleProbeQuickIp();
+        if (autoRefreshDisplay && s.running) {
+          lastOpenRefreshTsRef.current = Date.now();
+          void runAutoDisplayRefresh(
+            s.running,
+            latestProxies,
+            hist[0] ?? null,
+            probedIp
+          );
+        }
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    },
+    [handleProbeQuickIp, runAutoDisplayRefresh, showToast]
+  );
 
   useEffect(() => {
-    refreshAll();
+    void refreshAll(true);
     if (!isTauriEnv()) return;
 
     const syncStatus = async () => {
@@ -248,7 +370,10 @@ export const App: React.FC = () => {
 
     const onVisibilityChange = () => {
       if (!document.hidden) {
-        syncStatus();
+        void syncStatus();
+        if (Date.now() - lastOpenRefreshTsRef.current >= VISIBILITY_REFRESH_COOLDOWN_MS) {
+          void refreshAll(true);
+        }
       }
     };
 
@@ -677,7 +802,7 @@ export const App: React.FC = () => {
           subtitle={meta.subtitle}
           status={status}
           latestPurity={purityReports[0] ?? null}
-          checkingPurity={busyAction === "purity"}
+          checkingPurity={busyAction === "purity" || autoPurityChecking}
           onOpenPurity={() => setPage("purity")}
           onQuickPurityCheck={() => handlePurityCheck(true)}
         />
@@ -708,7 +833,9 @@ export const App: React.FC = () => {
               onSelectGroup={handleChangeSelectedGroup}
               onSelectNode={handleSelectNode}
               onTestNode={handleTestNode}
-              onRefreshIp={handleProbeQuickIp}
+              onRefreshIp={async () => {
+                await handleProbeQuickIp();
+              }}
             />
           )}
 
@@ -736,7 +863,9 @@ export const App: React.FC = () => {
               }}
               onTestNode={handleTestNode}
               onProbeGoogleNodes={handleProbeGoogleNodes}
-              onRefreshIp={handleProbeQuickIp}
+              onRefreshIp={async () => {
+                await handleProbeQuickIp();
+              }}
             />
           )}
 
@@ -783,7 +912,7 @@ export const App: React.FC = () => {
           {page === "purity" && (
             <IpPurity
               reports={purityReports}
-              busy={busyAction === "purity"}
+              busy={busyAction === "purity" || autoPurityChecking}
               onRunCheck={handlePurityCheck}
             />
           )}
