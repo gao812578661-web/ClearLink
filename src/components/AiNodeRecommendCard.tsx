@@ -228,26 +228,35 @@ export const AiNodeRecommendCard: React.FC<AiNodeRecommendCardProps> = ({
                         )}
                         {rec.historyScore !== null && (
                           <span
-                            title="该节点最近一次出口 IP 的通用纯净度评分"
+                            title="与上方「Google 账号 & Gemini 风控评分」一致（基于该节点最近一次出口 IP 体检）"
                             className="text-[10px] px-1.5 py-0 rounded font-medium bg-sky-500/15 text-sky-600 dark:text-sky-400"
                           >
-                            纯净 {rec.historyScore}
+                            风控 {rec.historyScore}
                           </span>
                         )}
                       </div>
-                      <span
-                        title="综合地区支持、AI API/Gemini 实测连通、协议稳定性、延迟与历史 IP 纯净度计算"
-                        className="text-[11px] font-bold shrink-0 tabular-nums"
-                        style={{
-                          color: rec.unavailable
-                            ? "var(--danger)"
-                            : rec.score >= 80
-                            ? "#28cd41"
-                            : "var(--text-primary)",
-                        }}
-                      >
-                        综合 {rec.score} 分
-                      </span>
+                      {rec.probe ? (
+                        <span
+                          title="AI 节点推荐分：综合 AI API/Gemini 实测连通、双包稳定性、延迟、地区与 Google 风控分计算"
+                          className="text-[11px] font-bold shrink-0 tabular-nums"
+                          style={{
+                            color: rec.unavailable
+                              ? "var(--danger)"
+                              : rec.score >= 80
+                              ? "#28cd41"
+                              : "var(--text-primary)",
+                          }}
+                        >
+                          推荐 {rec.score} 分
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[10px] font-medium shrink-0"
+                          style={{ color: "var(--text-tertiary)" }}
+                        >
+                          {probingGoogle ? "实测中..." : "待实测"}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[12px] font-semibold truncate" title={rec.nodeName}>
                       {rec.nodeName}

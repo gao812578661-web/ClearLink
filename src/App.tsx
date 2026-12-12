@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauriEnv, winShowAndFocus } from "./api/tauri";
-import { pickDefaultGroup, resolveProxyChain } from "./utils/proxy";
+import { getGoogleCandidateNodes, pickDefaultGroup, resolveProxyChain } from "./utils/proxy";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { Dashboard } from "./pages/Dashboard";
@@ -138,9 +138,14 @@ export const App: React.FC = () => {
   const toastTimerRef = useRef<number | undefined>(undefined);
   const autoDelayInFlightRef = useRef(false);
   const autoPurityInFlightRef = useRef(false);
+  const autoGoogleProbeInFlightRef = useRef(false);
   const lastOpenRefreshTsRef = useRef(0);
   const selectedGroupNameRef = useRef(selectedGroupName);
   selectedGroupNameRef.current = selectedGroupName;
+  const regionPrefRef = useRef(regionPref);
+  regionPrefRef.current = regionPref;
+  const googleProbesRef = useRef(googleProbes);
+  googleProbesRef.current = googleProbes;
   const busyActionRef = useRef(busyAction);
   busyActionRef.current = busyAction;
   const purityReportsRef = useRef(purityReports);
@@ -392,6 +397,63 @@ export const App: React.FC = () => {
             }
           });
       }
+
+      // 3. Silently probe uncached AI-friendly candidate nodes on open (up to 12, 8 concurrent)
+      if (proxiesSnap && !autoGoogleProbeInFlightRef.current) {
+        const groups = proxiesSnap.groups ?? [];
+        const activeGroup =
+          groups.find((g) => g.name === selectedGroupNameRef.current) ??
+          pickDefaultGroup(groups);
+        const firstSelector = groups.find((g) => g.groupType === "Selector") ?? null;
+        const recommendGroup = !activeGroup
+          ? firstSelector
+          : activeGroup.groupType === "Selector"
+          ? activeGroup
+          : firstSelector ?? activeGroup;
+        const candidates = getGoogleCandidateNodes(
+          proxiesSnap,
+          recommendGroup ?? null,
+          regionPrefRef.current
+        ).slice(0, 12);
+        const hasUncached = candidates.some((n) => !googleProbesRef.current[n]);
+        if (candidates.length > 0 && hasUncached) {
+          autoGoogleProbeInFlightRef.current = true;
+          setProbingGoogle(true);
+          void api
+            .probeGoogleFriendlyNodes(candidates)
+            .then((res) => {
+              if (!mountedRef.current) return;
+              setGoogleProbes((prev) => {
+                const next = { ...prev };
+                for (const item of res) {
+                  next[item.nodeName] = item;
+                }
+                googleProbesRef.current = next;
+                if (activeProfileIdRef.current) {
+                  writeGoogleProbesCache(activeProfileIdRef.current, next);
+                }
+                return next;
+              });
+              void api
+                .getProxies()
+                .then((updated) => {
+                  if (mountedRef.current) {
+                    setProxies(updated);
+                  }
+                })
+                .catch(() => {});
+            })
+            .catch(() => {
+              // Silent failure for background probe
+            })
+            .finally(() => {
+              autoGoogleProbeInFlightRef.current = false;
+              if (mountedRef.current) {
+                setProbingGoogle(false);
+              }
+            });
+        }
+      }
     },
     []
   );
@@ -407,6 +469,14 @@ export const App: React.FC = () => {
           api.getPurityHistory(),
         ]);
         setStatus(s);
+        activeProfileIdRef.current = s.activeProfileId ?? null;
+        if (s.activeProfileId && Object.keys(googleProbesRef.current).length === 0) {
+          const cached = readGoogleProbesCache(s.activeProfileId);
+          if (cached) {
+            googleProbesRef.current = cached;
+            setGoogleProbes(cached);
+          }
+        }
         setProfiles(profs);
         setSettings(setts);
         setPurityReports(hist);

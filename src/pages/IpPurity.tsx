@@ -388,7 +388,7 @@ export const IpPurity: React.FC<IpPurityProps> = ({
             {/* Google Account & Gemini Risk Card */}
             {gg ? (
               <div className="mac-card p-5 flex items-center gap-5">
-                <ScoreRing score={gg.score} caption="Google / Gemini" />
+                <ScoreRing score={gg.score} caption="Google 风控" />
 
                 <div className="space-y-1.5 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
