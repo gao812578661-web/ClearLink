@@ -341,14 +341,33 @@ pub async fn reload_config(
     secret: &str,
     runtime_config_path: &str,
 ) -> Result<(), String> {
-    let client = build_client()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
     let resp = client
         .put(format!("http://{addr}/configs?force=true"))
         .header("Authorization", format!("Bearer {secret}"))
         .json(&serde_json::json!({ "path": runtime_config_path }))
         .send()
         .await
-        .map_err(|e| format!("热重载内核配置请求失败: {e}"))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                "热重载内核配置超时（超过 60 秒，目标订阅可能正在首次拉取远程规则集或 GeoData，请检查网络后重试）".to_string()
+            } else if e.is_connect() {
+                "无法连接到本地内核控制端口（内核可能已退出或重启）".to_string()
+            } else {
+                use std::error::Error;
+                let mut detail = e.to_string();
+                let mut cur = e.source();
+                while let Some(src) = cur {
+                    detail.push_str(&format!(": {src}"));
+                    cur = src.source();
+                }
+                format!("热重载内核配置请求失败: {detail}")
+            }
+        })?;
 
     if !resp.status().is_success() {
         let txt = resp.text().await.unwrap_or_default();

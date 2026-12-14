@@ -321,6 +321,7 @@ pub async fn validate_and_reload_candidate_yaml(
     ));
     atomic_write_bytes(&candidate_path, runtime_yaml.as_bytes())?;
 
+    mihomo::sync_bundled_geodata();
     let reload_res =
         clash_api::reload_config(&addr, &secret, &candidate_path.to_string_lossy()).await;
     if let Err(err) = reload_res {
