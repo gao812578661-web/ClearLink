@@ -1,10 +1,16 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
 use uuid::Uuid;
+
+pub type CoreLogBuffer = Arc<Mutex<VecDeque<String>>>;
 
 use crate::core::config::{app_data_dir, atomic_write_bytes, bin_dir, runtime_config_path};
 use crate::models::{AppSettings, ProxyMode};
@@ -180,7 +186,7 @@ pub fn build_runtime_yaml(
         "log-level",
         serde_yaml::Value::String(
             if settings.disable_disk_logs {
-                "silent"
+                "error"
             } else {
                 "info"
             }
@@ -322,10 +328,135 @@ fallback-filter:
         set_yaml_key(map, "listeners", serde_yaml::Value::Sequence(listeners));
     }
 
+    // Provide fast CDN mirror defaults for GeoIP/GeoSite/MMDB/ASN if the profile omits geox-url
+    if !map.contains_key(&serde_yaml::Value::String("geox-url".to_string())) {
+        let geox_yaml = r#"
+geoip: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
+geosite: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
+mmdb: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
+asn: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb
+"#;
+        if let Ok(geox_val) = serde_yaml::from_str::<serde_yaml::Value>(geox_yaml) {
+            set_yaml_key(map, "geox-url", geox_val);
+        }
+    }
+
     serde_yaml::to_string(&doc).map_err(|e| format!("序列化运行时配置失败: {e}"))
 }
 
-pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<Child, String> {
+const GEODATA_FILES: &[&str] = &[
+    "Country.mmdb",
+    "geoip.metadb",
+    "geoip.dat",
+    "geosite.dat",
+    "ASN.mmdb",
+];
+
+/// Sync bundled GeoIP/GeoSite files from beside the executable into app_data_dir,
+/// and remove half-downloaded `geoip.metadb` left behind by earlier interrupted starts.
+pub fn sync_bundled_geodata() {
+    let data_dir = app_data_dir();
+    let _ = fs::create_dir_all(&data_dir);
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for name in GEODATA_FILES {
+                let src = exe_dir.join(name);
+                let Ok(src_meta) = fs::metadata(&src) else {
+                    continue;
+                };
+                if !src_meta.is_file() || src_meta.len() < 64 * 1024 {
+                    continue;
+                }
+                let dst = data_dir.join(name);
+                let need_copy = match fs::metadata(&dst) {
+                    Ok(dst_meta) => !dst_meta.is_file() || dst_meta.len() < 64 * 1024,
+                    Err(_) => true,
+                };
+                if need_copy {
+                    if let Ok(bytes) = fs::read(&src) {
+                        let _ = atomic_write_bytes(&dst, &bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    // If a valid Country.mmdb exists alongside a truncated geoip.metadb (< 2 MB),
+    // remove the broken metadb so mihomo does not fail trying to parse it first.
+    let mmdb_ok = fs::metadata(data_dir.join("Country.mmdb"))
+        .map(|m| m.is_file() && m.len() >= 1024 * 1024)
+        .unwrap_or(false);
+    let metadb_path = data_dir.join("geoip.metadb");
+    if mmdb_ok {
+        if let Ok(meta) = fs::metadata(&metadb_path) {
+            if meta.is_file() && meta.len() < 2 * 1024 * 1024 {
+                let _ = fs::remove_file(&metadb_path);
+            }
+        }
+    }
+}
+
+pub fn purge_corrupted_geodata() {
+    let data_dir = app_data_dir();
+    for name in ["geoip.metadb", "Country.mmdb", "geoip.dat", "geosite.dat"] {
+        let _ = fs::remove_file(data_dir.join(name));
+    }
+    sync_bundled_geodata();
+}
+
+pub fn is_geodata_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("mmdb")
+        || low.contains("geoip")
+        || low.contains("geosite")
+        || low.contains("geodata")
+        || low.contains("unexpected eof")
+        || low.contains("corrupt")
+}
+
+fn spawn_log_drain<R: AsyncRead + Unpin + Send + 'static>(reader: R, logs: CoreLogBuffer) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut guard = logs.lock().await;
+            if guard.len() >= 40 {
+                guard.pop_front();
+            }
+            guard.push_back(trimmed.to_string());
+        }
+    });
+}
+
+async fn extract_last_error_line(logs: &CoreLogBuffer) -> Option<String> {
+    let guard = logs.lock().await;
+    let picked = guard
+        .iter()
+        .rev()
+        .find(|l| {
+            let low = l.to_ascii_lowercase();
+            low.contains("level=fatal")
+                || low.contains("level=error")
+                || low.contains("fatal")
+                || low.contains("error")
+        })
+        .or_else(|| guard.back())
+        .cloned()?;
+    let trimmed = picked.trim();
+    if trimmed.chars().count() > 240 {
+        let s: String = trimmed.chars().take(240).collect();
+        Some(format!("{s}..."))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<(Child, CoreLogBuffer), String> {
+    sync_bundled_geodata();
     let runtime_path = runtime_config_path();
     atomic_write_bytes(&runtime_path, runtime_yaml.as_bytes())?;
 
@@ -335,8 +466,8 @@ pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<Child,
         .arg("-f")
         .arg(&runtime_path)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
@@ -345,11 +476,27 @@ pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<Child,
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("启动 mihomo 内核进程失败: {e}"))
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 mihomo 内核进程失败: {e}"))?;
+
+    let logs: CoreLogBuffer = Arc::new(Mutex::new(VecDeque::with_capacity(40)));
+    if let Some(stdout) = child.stdout.take() {
+        spawn_log_drain(stdout, logs.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_log_drain(stderr, logs.clone());
+    }
+
+    Ok((child, logs))
 }
 
-pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Result<Option<String>, String> {
+pub async fn wait_controller_ready(
+    child: &mut Child,
+    logs: &CoreLogBuffer,
+    controller_addr: &str,
+    secret: &str,
+) -> Result<Option<String>, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_millis(800))
@@ -357,7 +504,15 @@ pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Resul
         .map_err(|e| e.to_string())?;
 
     let url = format!("http://{controller_addr}/version");
-    for attempt in 0..50 {
+    for attempt in 0..230 {
+        if let Ok(Some(status)) = child.try_wait() {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            return match extract_last_error_line(logs).await {
+                Some(detail) => Err(format!("mihomo 内核异常退出 ({status})：{detail}")),
+                None => Err(format!("mihomo 内核异常退出 ({status})，请检查订阅配置或规则文件")),
+            };
+        }
+
         if let Ok(resp) = client
             .get(&url)
             .header("Authorization", format!("Bearer {secret}"))
@@ -371,11 +526,16 @@ pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Resul
                 return Ok(ver);
             }
         }
-        let delay_ms = if attempt < 10 { 50 } else { 150 };
+        let delay_ms = if attempt < 10 { 80 } else { 200 };
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
 
-    Err("mihomo 内核启动超时，未能连接到本地控制端口".to_string())
+    match extract_last_error_line(logs).await {
+        Some(detail) => Err(format!(
+            "mihomo 内核启动超时，未能连接到本地控制端口（最后日志：{detail}）"
+        )),
+        None => Err("mihomo 内核启动超时，未能连接到本地控制端口".to_string()),
+    }
 }
 
 pub(crate) fn sha256_hex(data: &[u8]) -> String {

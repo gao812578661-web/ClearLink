@@ -176,48 +176,58 @@ async fn start_core_once(state: &AppState) -> Result<CoreStatus, String> {
         }
     };
 
-    let mut child = match mihomo::spawn_mihomo(&core_path, &runtime_yaml).await {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = sysproxy::restore_system_proxy_if_owned(settings.mixed_port);
-            return Err(e);
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let (mut child, logs) = match mihomo::spawn_mihomo(&core_path, &runtime_yaml).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = sysproxy::restore_system_proxy_if_owned(settings.mixed_port);
+                return Err(e);
+            }
+        };
+        if let Some(pid) = child.id() {
+            system::attach_child_to_kill_on_close_job(pid);
         }
-    };
-    if let Some(pid) = child.id() {
-        system::attach_child_to_kill_on_close_job(pid);
+
+        match mihomo::wait_controller_ready(&mut child, &logs, &addr, &secret).await {
+            Ok(ver) => {
+                if core_path == mihomo::managed_core_path() {
+                    mihomo::cleanup_core_backup();
+                }
+                let status = {
+                    let mut guard = state.inner.lock().await;
+                    guard.child = Some(child);
+                    guard.controller_addr = Some(addr);
+                    guard.controller_secret = Some(secret);
+                    guard.sub_proxy_port = Some(sub_port);
+                    guard.core_version = ver;
+                    guard.last_error = if settings.enable_tun && !is_admin {
+                        Some("已以普通权限启动；TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string())
+                    } else {
+                        None
+                    };
+                    build_status_from_inner(&mut guard)
+                };
+                state.core_started_notify.notify_one();
+                return Ok(status);
+            }
+            Err(err) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                last_err = err;
+                if attempt == 0 && mihomo::is_geodata_error(&last_err) {
+                    mihomo::purge_corrupted_geodata();
+                    continue;
+                }
+                break;
+            }
+        }
     }
 
-    match mihomo::wait_controller_ready(&addr, &secret).await {
-        Ok(ver) => {
-            if core_path == mihomo::managed_core_path() {
-                mihomo::cleanup_core_backup();
-            }
-            let status = {
-                let mut guard = state.inner.lock().await;
-                guard.child = Some(child);
-                guard.controller_addr = Some(addr);
-                guard.controller_secret = Some(secret);
-                guard.sub_proxy_port = Some(sub_port);
-                guard.core_version = ver;
-                guard.last_error = if settings.enable_tun && !is_admin {
-                    Some("已以普通权限启动；TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string())
-                } else {
-                    None
-                };
-                build_status_from_inner(&mut guard)
-            };
-            state.core_started_notify.notify_one();
-            Ok(status)
-        }
-        Err(err) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            let _ = sysproxy::restore_system_proxy_if_owned(settings.mixed_port);
-            let mut guard = state.inner.lock().await;
-            guard.last_error = Some(err.clone());
-            Err(err)
-        }
-    }
+    let _ = sysproxy::restore_system_proxy_if_owned(settings.mixed_port);
+    let mut guard = state.inner.lock().await;
+    guard.last_error = Some(last_err.clone());
+    Err(last_err)
 }
 
 pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String> {
