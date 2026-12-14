@@ -132,6 +132,7 @@ export const App: React.FC = () => {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updatePhase, setUpdatePhase] = useState<"checking" | "installing" | "restarting" | null>(null);
   const [autoPurityChecking, setAutoPurityChecking] = useState(false);
+  const [autoDelayTesting, setAutoDelayTesting] = useState(false);
 
   const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
   const ipReqSeqRef = useRef(0);
@@ -294,18 +295,71 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const testActiveLeafDelayWithRetry = useCallback(
+    async (proxiesSnap: ProxiesPayload | null): Promise<ProxiesPayload | null> => {
+      if (!isTauriEnv() || !proxiesSnap || autoDelayInFlightRef.current) {
+        return proxiesSnap;
+      }
+      const groups = proxiesSnap.groups ?? [];
+      const targetGroup =
+        groups.find((g) => g.name === selectedGroupNameRef.current) ??
+        pickDefaultGroup(groups);
+      if (!targetGroup) return proxiesSnap;
+
+      const { leafName } = resolveProxyChain(proxiesSnap, targetGroup.name);
+      const upper = leafName.toUpperCase();
+      if (!leafName || upper === "DIRECT" || upper === "REJECT" || upper === "REJECT-DROP") {
+        return proxiesSnap;
+      }
+
+      autoDelayInFlightRef.current = true;
+      setAutoDelayTesting(true);
+      try {
+        let delay = 0;
+        try {
+          delay = await api.testProxyDelay(leafName, 5000);
+        } catch {
+          delay = 0;
+        }
+        if (delay <= 0 && mountedRef.current) {
+          await new Promise((r) => window.setTimeout(r, 600));
+          if (mountedRef.current) {
+            try {
+              delay = await api.testProxyDelay(leafName, 5000);
+            } catch {
+              delay = 0;
+            }
+          }
+        }
+        const updated = await api.getProxies();
+        if (mountedRef.current) {
+          setProxies(updated);
+        }
+        return updated;
+      } catch {
+        return proxiesSnap;
+      } finally {
+        autoDelayInFlightRef.current = false;
+        if (mountedRef.current) {
+          setAutoDelayTesting(false);
+        }
+      }
+    },
+    []
+  );
+
   const runAutoDisplayRefresh = useCallback(
     async (
       coreRunning: boolean,
       proxiesSnap: ProxiesPayload | null,
       latestReport: PurityReport | null,
       probedIp: QuickIpInfo | null,
-      forcePurity = false
+      forcePurity = false,
+      existingDelayPromise?: Promise<ProxiesPayload | null>
     ) => {
       if (!isTauriEnv() || !coreRunning) return;
 
       let currentNodeLabel: string | null = null;
-      // 1. Test latency for the currently active leaf node only
       if (proxiesSnap) {
         const groups = proxiesSnap.groups ?? [];
         const targetGroup =
@@ -316,32 +370,12 @@ export const App: React.FC = () => {
           if (leafName) {
             currentNodeLabel = `${targetGroup.name} / ${leafName}`;
           }
-          const upper = leafName.toUpperCase();
-          if (
-            !autoDelayInFlightRef.current &&
-            leafName &&
-            upper !== "DIRECT" &&
-            upper !== "REJECT" &&
-            upper !== "REJECT-DROP"
-          ) {
-            autoDelayInFlightRef.current = true;
-            void api
-              .testProxyDelay(leafName)
-              .then(() => api.getProxies())
-              .then((updated) => {
-                if (mountedRef.current) {
-                  setProxies(updated);
-                }
-              })
-              .catch(() => {
-                // Silent failure for background refresh
-              })
-              .finally(() => {
-                autoDelayInFlightRef.current = false;
-              });
-          }
         }
       }
+
+      // 1. Prioritize active leaf node latency test with single retry
+      const delayPromise =
+        existingDelayPromise ?? testActiveLeafDelayWithRetry(proxiesSnap);
 
       // 2. Silently refresh IP purity & Google/Gemini score on open, node/IP change, or stale report
       const checkedTs = latestReport ? Date.parse(latestReport.checkedAt) : NaN;
@@ -399,7 +433,11 @@ export const App: React.FC = () => {
           });
       }
 
-      // 3. Silently probe uncached AI-friendly candidate nodes on open (up to 12, 8 concurrent)
+      // 3. Wait for active-node delay test to finish before concurrent AI candidate probes
+      await delayPromise;
+      if (!mountedRef.current) return;
+
+      // Silently probe uncached AI-friendly candidate nodes on open (up to 12, 8 concurrent)
       if (proxiesSnap && !autoGoogleProbeInFlightRef.current) {
         const groups = proxiesSnap.groups ?? [];
         const activeGroup =
@@ -456,7 +494,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    []
+    [testActiveLeafDelayWithRetry]
   );
 
   const refreshAll = useCallback(
@@ -483,10 +521,14 @@ export const App: React.FC = () => {
         setPurityReports(hist);
         api.getRules().then(setRules).catch(() => {});
         let latestProxies: ProxiesPayload | null = null;
+        let activeDelayPromise: Promise<ProxiesPayload | null> | undefined;
         if (s.running) {
           try {
             latestProxies = await api.getProxies();
             setProxies(latestProxies);
+            if (autoRefreshDisplay) {
+              activeDelayPromise = testActiveLeafDelayWithRetry(latestProxies);
+            }
           } catch {
             // core might still be booting
           }
@@ -501,14 +543,15 @@ export const App: React.FC = () => {
             latestProxies,
             hist[0] ?? null,
             probedIp,
-            true
+            true,
+            activeDelayPromise
           );
         }
       } catch (err) {
         showToast(String(err), true);
       }
     },
-    [handleProbeQuickIp, runAutoDisplayRefresh, showToast]
+    [handleProbeQuickIp, runAutoDisplayRefresh, showToast, testActiveLeafDelayWithRetry]
   );
 
   useEffect(() => {
@@ -1036,6 +1079,7 @@ export const App: React.FC = () => {
               proxies={proxies}
               selectedGroupName={selectedGroupName}
               switchingProxy={switchingProxy}
+              autoDelayTesting={autoDelayTesting}
               ruleCount={rules.length}
               quickIp={quickIp}
               ipLoading={ipLoading}

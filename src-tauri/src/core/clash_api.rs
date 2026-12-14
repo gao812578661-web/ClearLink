@@ -443,7 +443,7 @@ pub async fn probe_google_nodes(
             let google_ok = g1.is_some();
 
             let (gemini_delay_ms, genai_delay_ms, cloudcode_delay_ms, g2) = if google_ok {
-                tokio::join!(
+                let (gemini_res, genai_res, cloudcode_res) = tokio::join!(
                     test_proxy_url_delay(
                         &c,
                         &addr_s,
@@ -470,17 +470,20 @@ pub async fn probe_google_nodes(
                         "https://cloudcode-pa.googleapis.com/",
                         "200/404",
                         timeout_ms,
-                    ),
-                    test_proxy_url_delay(
-                        &c,
-                        &addr_s,
-                        &sec_s,
-                        &node_name,
-                        "https://www.google.com/generate_204",
-                        "204",
-                        timeout_ms,
                     )
+                );
+                // Run the second 204 probe last so mihomo's trailing history delay stays valid when Google works.
+                let g2_res = test_proxy_url_delay(
+                    &c,
+                    &addr_s,
+                    &sec_s,
+                    &node_name,
+                    "https://www.google.com/generate_204",
+                    "204",
+                    timeout_ms,
                 )
+                .await;
+                (gemini_res, genai_res, cloudcode_res, g2_res)
             } else {
                 (None, None, None, None)
             };

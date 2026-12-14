@@ -47,6 +47,7 @@ interface DashboardProps {
   proxies: ProxiesPayload | null;
   selectedGroupName: string;
   switchingProxy: boolean;
+  autoDelayTesting?: boolean;
   ruleCount: number;
   quickIp: QuickIpInfo | null;
   ipLoading: boolean;
@@ -74,6 +75,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   proxies,
   selectedGroupName,
   switchingProxy,
+  autoDelayTesting = false,
   ruleCount,
   quickIp,
   ipLoading,
@@ -449,10 +451,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       className="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold"
                       style={{
                         backgroundColor: "var(--bg-card)",
-                        color: delayColor(leaf.node?.delay ?? null),
+                        color:
+                          (testingLeaf || autoDelayTesting) &&
+                          (leaf.node?.delay === null ||
+                            leaf.node?.delay === undefined ||
+                            leaf.node.delay <= 0)
+                            ? "var(--text-secondary)"
+                            : delayColor(leaf.node?.delay ?? null),
                       }}
                     >
-                      {leaf.node?.delay === null || leaf.node?.delay === undefined
+                      {(testingLeaf || autoDelayTesting) &&
+                      (leaf.node?.delay === null ||
+                        leaf.node?.delay === undefined ||
+                        leaf.node.delay <= 0)
+                        ? "测速中..."
+                        : leaf.node?.delay === null || leaf.node?.delay === undefined
                         ? "未测速"
                         : leaf.node.delay <= 0
                         ? "超时"
