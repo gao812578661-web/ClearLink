@@ -25,6 +25,7 @@ interface ProfilesProps {
   profiles: ProfileItem[];
   status: CoreStatus | null;
   busy: boolean;
+  refreshingProfileId: string | null;
   onImportRemote: (name: string, url: string, intervalHours: number) => Promise<boolean>;
   onImportLocal: (name: string, yaml: string) => Promise<boolean>;
   onCreateSample: () => Promise<boolean | void>;
@@ -53,6 +54,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
   profiles,
   status,
   busy,
+  refreshingProfileId,
   onImportRemote,
   onImportLocal,
   onCreateSample,
@@ -105,6 +107,8 @@ export const Profiles: React.FC<ProfilesProps> = ({
     profile: ProfileItem;
     hours: number;
   } | null>(null);
+  const [savingInterval, setSavingInterval] = useState(false);
+  const [savingRename, setSavingRename] = useState(false);
 
   useEffect(() => {
     const closeMenu = () => setCtxMenu(null);
@@ -365,17 +369,22 @@ export const Profiles: React.FC<ProfilesProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    {p.sourceType === "remote" && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => onRefresh(p.id)}
-                        title="更新远程订阅"
-                        className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    {p.sourceType === "remote" && (() => {
+                      const isRefreshing = refreshingProfileId === p.id;
+                      return (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onRefresh(p.id)}
+                          title={isRefreshing ? "正在更新订阅..." : "更新远程订阅"}
+                          className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin text-[#007aff]" : ""}`}
+                          />
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={(e) => openContextMenu(e, p)}
@@ -736,10 +745,16 @@ export const Profiles: React.FC<ProfilesProps> = ({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (savingRename) return;
               const t = renameTarget;
               if (!t.newName.trim()) return;
-              const ok = await onRename(t.profile.id, t.newName.trim());
-              if (ok) setRenameTarget(null);
+              setSavingRename(true);
+              try {
+                const ok = await onRename(t.profile.id, t.newName.trim());
+                if (ok) setRenameTarget(null);
+              } finally {
+                setSavingRename(false);
+              }
             }}
             className="mac-card w-full max-w-sm p-5 space-y-4"
             style={{ borderColor: "var(--border-strong)" }}
@@ -766,10 +781,10 @@ export const Profiles: React.FC<ProfilesProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={savingRename}
                 className="px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
               >
-                确认保存
+                {savingRename ? "保存中..." : "确认保存"}
               </button>
             </div>
           </form>
@@ -782,9 +797,16 @@ export const Profiles: React.FC<ProfilesProps> = ({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (savingInterval) return;
               const t = intervalTarget;
-              const ok = await onSetInterval(t.profile.id, Math.max(0, Math.round(t.hours)));
-              if (ok) setIntervalTarget(null);
+              const hours = Math.max(0, Math.min(8760, Math.round(t.hours)));
+              setSavingInterval(true);
+              try {
+                const ok = await onSetInterval(t.profile.id, hours);
+                if (ok) setIntervalTarget(null);
+              } finally {
+                setSavingInterval(false);
+              }
             }}
             className="mac-card w-full max-w-md p-5 space-y-4"
             style={{ borderColor: "var(--border-strong)" }}
@@ -852,10 +874,10 @@ export const Profiles: React.FC<ProfilesProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={savingInterval}
                 className="px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
               >
-                保存计划
+                {savingInterval ? "保存中..." : "保存计划"}
               </button>
             </div>
           </form>
