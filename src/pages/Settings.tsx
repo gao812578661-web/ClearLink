@@ -13,8 +13,11 @@ import {
   ExternalLink,
   Sparkles,
 } from "lucide-react";
-import type { AppSettings, AppUpdateInfo, CoreStatus, ThemeMode } from "../types";
+import type { AppSettings, AppUpdateInfo, CoreStatus, IconStyle, ThemeMode } from "../types";
 import pkg from "../../package.json";
+import iconMidnight from "../assets/icon-midnight.png";
+import iconPorcelain from "../assets/icon-porcelain.png";
+import iconCobalt from "../assets/icon-cobalt.png";
 
 const Markdown = React.lazy(() => import("react-markdown"));
 
@@ -24,6 +27,8 @@ interface SettingsProps {
   busy: boolean;
   onSave: (next: AppSettings) => Promise<void>;
   onChangeTheme: (theme: ThemeMode) => void;
+  onChangeIconStyle: (iconStyle: IconStyle) => void;
+  isDark: boolean;
   onDownloadCore: () => Promise<void>;
   onClearPrivacy: () => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
@@ -41,6 +46,8 @@ export const Settings: React.FC<SettingsProps> = ({
   busy,
   onSave,
   onChangeTheme,
+  onChangeIconStyle,
+  isDark,
   onDownloadCore,
   onClearPrivacy,
   onRelaunchAdmin,
@@ -107,6 +114,34 @@ export const Settings: React.FC<SettingsProps> = ({
     { id: "light", label: "浅色 macOS", icon: Sun },
     { id: "dark", label: "深色 macOS", icon: Moon },
   ];
+
+  const iconOptions: { id: IconStyle; label: string; desc: string; src: string }[] = [
+    {
+      id: "auto",
+      label: "跟随主题",
+      desc: "浅色冰瓷 · 深色午夜",
+      src: isDark ? iconMidnight : iconPorcelain,
+    },
+    {
+      id: "porcelain",
+      label: "冰瓷蓝紫",
+      desc: "通透浅色玻璃",
+      src: iconPorcelain,
+    },
+    {
+      id: "midnight",
+      label: "午夜极光",
+      desc: "深邃暗黑玻璃",
+      src: iconMidnight,
+    },
+    {
+      id: "cobalt",
+      label: "深钴玻璃",
+      desc: "高对比原生质感",
+      src: iconCobalt,
+    },
+  ];
+  const currentIconStyle: IconStyle = form.iconStyle ?? "auto";
 
   const switchGroups: {
     groupTitle: string;
@@ -190,34 +225,83 @@ export const Settings: React.FC<SettingsProps> = ({
         {/* Appearance */}
         <section>
           <div className="swift-section-label">外观与主题</div>
-          <div className="swift-group p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-[13px] font-medium">显示模式</div>
-              <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                点选即刻生效并自动保存，支持跟随 Windows 深浅色切换
+          <div className="swift-group">
+            <div className="swift-row p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-medium">显示模式</div>
+                <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                  点选即刻生效并自动保存，支持跟随 Windows 深浅色切换
+                </div>
+              </div>
+              <div className="mac-segmented grid grid-cols-3 min-w-[270px]">
+                {themes.map((t) => {
+                  const Icon = t.icon;
+                  const active = form.theme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setForm((prev) => (prev ? { ...prev, theme: t.id } : prev));
+                        onChangeTheme(t.id);
+                      }}
+                      className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                        active ? "mac-segmented-item-active" : ""
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {t.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            <div className="mac-segmented grid grid-cols-3 min-w-[270px]">
-              {themes.map((t) => {
-                const Icon = t.icon;
-                const active = form.theme === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setForm((prev) => (prev ? { ...prev, theme: t.id } : prev));
-                      onChangeTheme(t.id);
-                    }}
-                    className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-                      active ? "mac-segmented-item-active" : ""
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
+
+            <div className="swift-row p-4 space-y-3">
+              <div>
+                <div className="text-[13px] font-medium">应用图标</div>
+                <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                  点选即刻同步侧栏、窗口及系统托盘图标；默认浅色使用「冰瓷蓝紫」、深色使用「午夜极光」
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {iconOptions.map((opt) => {
+                  const active = currentIconStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setForm((prev) => (prev ? { ...prev, iconStyle: opt.id } : prev));
+                        onChangeIconStyle(opt.id);
+                      }}
+                      className="p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+                      }}
+                    >
+                      <img
+                        src={opt.src}
+                        alt={opt.label}
+                        draggable={false}
+                        className="w-9 h-9 rounded-[8px] object-contain shrink-0 select-none"
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className="text-[12px] font-semibold truncate"
+                          style={{ color: active ? "var(--accent)" : "var(--text-primary)" }}
+                        >
+                          {opt.label}
+                        </div>
+                        <div className="text-[10px] truncate" style={{ color: "var(--text-tertiary)" }}>
+                          {opt.desc}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </section>

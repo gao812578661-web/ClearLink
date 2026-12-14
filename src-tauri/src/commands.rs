@@ -1141,14 +1141,14 @@ pub async fn save_settings(
             } else {
                 let _ = sysproxy::restore_system_proxy_if_owned(old_settings.mixed_port);
             }
-            crate::apply_theme_icons(&app, &old_settings.theme);
+            crate::apply_theme_icons(&app, &old_settings.theme, &old_settings.icon_style);
             crate::sync_tray_menu(&app, &state).await;
             return Err(format!("{e}{rollback_note}"));
         }
         if sysproxy_was_on {
             if probe_local_port_ready(settings.mixed_port).await {
                 if let Err(err) = sysproxy::enable_system_proxy(settings.mixed_port) {
-                    crate::apply_theme_icons(&app, &settings.theme);
+                    crate::apply_theme_icons(&app, &settings.theme, &settings.icon_style);
                     crate::sync_tray_menu(&app, &state).await;
                     return Err(format!("设置已生效，但切换系统代理到新端口失败：{err}"));
                 }
@@ -1158,7 +1158,7 @@ pub async fn save_settings(
                     Ok(false) => "检测到系统代理已由其他程序接管或未启用，未修改系统代理".to_string(),
                     Err(re) => format!("还原系统代理失败（{re}），请手动检查系统代理设置"),
                 };
-                crate::apply_theme_icons(&app, &settings.theme);
+                crate::apply_theme_icons(&app, &settings.theme, &settings.icon_style);
                 crate::sync_tray_menu(&app, &state).await;
                 return Err(format!(
                     "内核已重启，但新端口 127.0.0.1:{} 未就绪，{restore_note}",
@@ -1173,13 +1173,13 @@ pub async fn save_settings(
                 guard.settings = old_settings.clone();
             }
             let _ = persist_settings(&old_settings);
-            crate::apply_theme_icons(&app, &old_settings.theme);
+            crate::apply_theme_icons(&app, &old_settings.theme, &old_settings.icon_style);
             crate::sync_tray_menu(&app, &state).await;
             return Err(format!("热重载配置失败，已回退原设置: {e}"));
         }
     }
 
-    crate::apply_theme_icons(&app, &settings.theme);
+    crate::apply_theme_icons(&app, &settings.theme, &settings.icon_style);
     crate::sync_tray_menu(&app, &state).await;
 
     Ok(settings)

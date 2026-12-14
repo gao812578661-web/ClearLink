@@ -15,6 +15,7 @@ export interface RuleItem {
 
 export type ProxyMode = "rule" | "global" | "direct";
 export type ThemeMode = "system" | "light" | "dark";
+export type IconStyle = "auto" | "midnight" | "porcelain" | "cobalt";
 
 export interface CoreStatus {
   running: boolean;
@@ -106,6 +107,7 @@ export interface AppSettings {
   destroyWindowOnClose: boolean;
   disableDiskLogs: boolean;
   theme: ThemeMode;
+  iconStyle: IconStyle;
   ipqsApiKey: string;
   abuseIpdbApiKey: string;
   customCorePath: string;

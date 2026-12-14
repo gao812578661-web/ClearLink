@@ -5,6 +5,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_icon_style() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyMode {
@@ -77,6 +81,8 @@ pub struct AppSettings {
     pub use_system_hosts: bool,
     #[serde(default)]
     pub auto_fallback_node: bool,
+    #[serde(default = "default_icon_style")]
+    pub icon_style: String,
 }
 
 impl Default for AppSettings {
@@ -99,6 +105,7 @@ impl Default for AppSettings {
             bypass_lan: true,
             use_system_hosts: false,
             auto_fallback_node: false,
+            icon_style: "auto".to_string(),
         }
     }
 }

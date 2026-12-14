@@ -17,6 +17,7 @@ import type {
   CoreStatus,
   GoogleNodeProbe,
   GoogleRegionPref,
+  IconStyle,
   PageId,
   ProfileItem,
   ProxiesPayload,
@@ -133,6 +134,11 @@ export const App: React.FC = () => {
   const [updatePhase, setUpdatePhase] = useState<"checking" | "installing" | "restarting" | null>(null);
   const [autoPurityChecking, setAutoPurityChecking] = useState(false);
   const [autoDelayTesting, setAutoDelayTesting] = useState(false);
+  const [resolvedDark, setResolvedDark] = useState<boolean>(() => {
+    const injectedDark = (window as unknown as { __SR_INITIAL_DARK__?: boolean }).__SR_INITIAL_DARK__;
+    if (typeof injectedDark === "boolean") return injectedDark;
+    return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  });
 
   const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
   const ipReqSeqRef = useRef(0);
@@ -244,6 +250,7 @@ export const App: React.FC = () => {
         mode === "dark" ||
         (mode === "system" &&
           window.matchMedia("(prefers-color-scheme: dark)").matches);
+      setResolvedDark(dark);
       const root = document.documentElement;
       root.classList.toggle("dark", dark);
       root.style.backgroundColor = dark ? "#16171a" : "#f5f5f7";
@@ -1002,6 +1009,18 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleChangeIconStyle = async (iconStyle: IconStyle) => {
+    if (!settings || (settings.iconStyle ?? "auto") === iconStyle) return;
+    const next: AppSettings = { ...settings, iconStyle };
+    setSettings(next);
+    if (!isTauriEnv()) return;
+    try {
+      await api.saveSettings(next);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   useEffect(() => {
     if (page === "rules" && isTauriEnv()) {
       api.getRules().then(setRules).catch(() => {});
@@ -1055,6 +1074,8 @@ export const App: React.FC = () => {
         activeProfile={activeProfile}
         refreshingProfile={Boolean(activeProfile && refreshingProfileId === activeProfile.id)}
         onRefreshProfile={handleRefreshProfile}
+        iconStyle={settings?.iconStyle ?? "auto"}
+        isDark={resolvedDark}
       />
 
       <div className="flex-1 min-w-0 flex flex-col h-full">
@@ -1313,6 +1334,8 @@ export const App: React.FC = () => {
                 }, "设置已保存")
               }
               onChangeTheme={handleChangeTheme}
+              onChangeIconStyle={handleChangeIconStyle}
+              isDark={resolvedDark}
               onDownloadCore={handleDownloadCore}
               onClearPrivacy={() =>
                 runAction("privacy", async () => {

@@ -206,18 +206,39 @@ fn theme_window_colors(is_dark: bool) -> (tauri::window::Color, tauri::Theme) {
     }
 }
 
-pub fn apply_theme_icons(app: &AppHandle, theme: &str) {
+pub fn resolve_icon_bytes(theme: &str, icon_style: &str) -> (&'static [u8], &'static [u8]) {
+    match icon_style {
+        "midnight" => (
+            include_bytes!("../icons/32x32-dark.png"),
+            include_bytes!("../icons/128x128-dark.png"),
+        ),
+        "porcelain" => (
+            include_bytes!("../icons/32x32.png"),
+            include_bytes!("../icons/128x128.png"),
+        ),
+        "cobalt" => (
+            include_bytes!("../icons/32x32-cobalt.png"),
+            include_bytes!("../icons/128x128-cobalt.png"),
+        ),
+        _ => {
+            if resolve_is_dark(theme) {
+                (
+                    include_bytes!("../icons/32x32-dark.png"),
+                    include_bytes!("../icons/128x128-dark.png"),
+                )
+            } else {
+                (
+                    include_bytes!("../icons/32x32.png"),
+                    include_bytes!("../icons/128x128.png"),
+                )
+            }
+        }
+    }
+}
+
+pub fn apply_theme_icons(app: &AppHandle, theme: &str, icon_style: &str) {
     let dark = resolve_is_dark(theme);
-    let tray_bytes: &[u8] = if dark {
-        include_bytes!("../icons/32x32-dark.png")
-    } else {
-        include_bytes!("../icons/32x32.png")
-    };
-    let win_bytes: &[u8] = if dark {
-        include_bytes!("../icons/128x128-dark.png")
-    } else {
-        include_bytes!("../icons/128x128.png")
-    };
+    let (tray_bytes, win_bytes) = resolve_icon_bytes(theme, icon_style);
 
     if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
         if let Ok(img) = Image::from_bytes(tray_bytes) {
@@ -234,7 +255,11 @@ pub fn apply_theme_icons(app: &AppHandle, theme: &str) {
     }
 }
 
-fn create_main_window(app: &AppHandle, theme: &str) -> tauri::Result<tauri::WebviewWindow> {
+fn create_main_window(
+    app: &AppHandle,
+    theme: &str,
+    icon_style: &str,
+) -> tauri::Result<tauri::WebviewWindow> {
     let is_dark = resolve_is_dark(theme);
     let (bg, win_theme) = theme_window_colors(is_dark);
     let theme_json = serde_json::to_string(theme).unwrap_or_else(|_| "\"system\"".to_string());
@@ -259,11 +284,7 @@ fn create_main_window(app: &AppHandle, theme: &str) -> tauri::Result<tauri::Webv
 }})();"##
     );
 
-    let win_bytes: &[u8] = if is_dark {
-        include_bytes!("../icons/128x128-dark.png")
-    } else {
-        include_bytes!("../icons/128x128.png")
-    };
+    let (_, win_bytes) = resolve_icon_bytes(theme, icon_style);
     let mut builder = WebviewWindowBuilder::new(
         app,
         "main",
@@ -303,10 +324,14 @@ fn show_or_recreate_main_window(app: &AppHandle) {
     }
 
     let state = app.state::<AppState>();
-    let theme = tauri::async_runtime::block_on(async {
-        state.inner.lock().await.settings.theme.clone()
+    let (theme, icon_style) = tauri::async_runtime::block_on(async {
+        let guard = state.inner.lock().await;
+        (
+            guard.settings.theme.clone(),
+            guard.settings.icon_style.clone(),
+        )
     });
-    let _ = create_main_window(app, &theme);
+    let _ = create_main_window(app, &theme, &icon_style);
 }
 
 fn shutdown_cleanup(app: &AppHandle) {
@@ -378,12 +403,13 @@ pub fn run() {
         ])
         .setup(|app| {
             let state = app.state::<AppState>();
-            let (initial_theme, silent_setting, initial_snap) =
+            let (initial_theme, initial_icon_style, silent_setting, initial_snap) =
                 tauri::async_runtime::block_on(async {
                     let mut guard = state.inner.lock().await;
                     let snap = snapshot_from_inner(&mut guard);
                     (
                         guard.settings.theme.clone(),
+                        guard.settings.icon_style.clone(),
                         guard.settings.silent_start,
                         snap,
                     )
@@ -404,11 +430,7 @@ pub fn run() {
 
             let menu = build_tray_menu(app.handle(), &initial_snap)?;
 
-            let icon_bytes: &[u8] = if resolve_is_dark(&initial_theme) {
-                include_bytes!("../icons/32x32-dark.png")
-            } else {
-                include_bytes!("../icons/32x32.png")
-            };
+            let (icon_bytes, _) = resolve_icon_bytes(&initial_theme, &initial_icon_style);
             let icon = Image::from_bytes(icon_bytes)
                 .expect("valid embedded tray icon");
 
@@ -497,7 +519,7 @@ pub fn run() {
                 .build(app)?;
 
             if !should_hide {
-                let _ = create_main_window(app.handle(), &initial_theme);
+                let _ = create_main_window(app.handle(), &initial_theme, &initial_icon_style);
             }
 
             let detect_handle = app.handle().clone();
