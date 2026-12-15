@@ -1232,7 +1232,7 @@ pub async fn save_settings(
         return Err(err);
     }
 
-    let (old_settings, need_cold_restart, need_hot_reload, sysproxy_was_on) = {
+    let (old_settings, need_cold_restart, need_hot_reload, sysproxy_was_on, prev_creds) = {
         let mut guard = state.inner.lock().await;
         let prev = guard.settings.clone();
         if let Some(ref m) = new_auto_launch_mode {
@@ -1240,6 +1240,10 @@ pub async fn save_settings(
         }
         refresh_child_alive(&mut guard);
         let running = guard.child.is_some();
+        let creds = match (&guard.controller_addr, &guard.controller_secret) {
+            (Some(a), Some(s)) if running => Some((a.clone(), s.clone())),
+            _ => None,
+        };
         let was_on = sysproxy::is_system_proxy_enabled(prev.mixed_port);
         let cold = running
             && (prev.mixed_port != settings.mixed_port
@@ -1259,7 +1263,7 @@ pub async fn save_settings(
         state
             .auto_fallback_node
             .store(settings.auto_fallback_node, Ordering::Relaxed);
-        (prev, cold, hot, was_on)
+        (prev, cold, hot, was_on, creds)
     };
 
     if need_cold_restart {
@@ -1329,7 +1333,7 @@ pub async fn save_settings(
                     guard.auto_launch_mode = restored_mode;
                 }
             }
-            {
+            let instance_changed = {
                 let mut guard = state.inner.lock().await;
                 guard.settings = old_settings.clone();
                 state
@@ -1338,8 +1342,24 @@ pub async fn save_settings(
                 state
                     .auto_fallback_node
                     .store(old_settings.auto_fallback_node, Ordering::Relaxed);
-            }
+                refresh_child_alive(&mut guard);
+                let cur_creds = match (&guard.controller_addr, &guard.controller_secret) {
+                    (Some(a), Some(s)) if guard.child.is_some() => Some((a.clone(), s.clone())),
+                    _ => None,
+                };
+                guard.child.is_some() && cur_creds != prev_creds
+            };
             let _ = persist_settings(&old_settings);
+            if instance_changed {
+                let keep_sysproxy =
+                    sysproxy_was_on || sysproxy::is_system_proxy_enabled(old_settings.mixed_port);
+                if start_core_internal_locked(&state).await.is_ok()
+                    && keep_sysproxy
+                    && probe_local_port_ready(old_settings.mixed_port).await
+                {
+                    let _ = sysproxy::enable_system_proxy(old_settings.mixed_port);
+                }
+            }
             crate::apply_theme_icons(&app, &old_settings.theme, &old_settings.icon_style);
             crate::sync_tray_menu(&app, &state).await;
             return Err(format!("热重载配置失败，已回退原设置: {e}"));
