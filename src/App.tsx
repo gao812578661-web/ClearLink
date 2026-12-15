@@ -126,11 +126,14 @@ export const App: React.FC = () => {
   const [probingGoogle, setProbingGoogle] = useState(false);
   const [chainsPaused, setChainsPaused] = useState(false);
   const [frozenChainsStream, setFrozenChainsStream] = useState<ClashConnectionsStream | null>(null);
-  const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
+  const [busyCounts, setBusyCounts] = useState<Map<string, number>>(() => new Map());
+  const isBusy = useCallback((key: string) => (busyCounts.get(key) ?? 0) > 0, [busyCounts]);
   const busyAction = useMemo(() => {
-    const first = busyActions.values().next();
-    return first.done ? null : first.value;
-  }, [busyActions]);
+    for (const [k, count] of busyCounts.entries()) {
+      if (count > 0) return k;
+    }
+    return null;
+  }, [busyCounts]);
   const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -147,10 +150,12 @@ export const App: React.FC = () => {
   const prevTotalsRef = useRef<{ up: number; down: number; ts: number } | null>(null);
   const ipReqSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
+  const statusSeqRef = useRef(0);
   const selectSeqRef = useRef(0);
   const purityEpochRef = useRef(0);
   const googleProbeEpochRef = useRef(0);
   const pendingAutoPurityRef = useRef(false);
+  const pendingGoogleProbeRef = useRef(false);
   const prevActiveProfileIdRef = useRef<string | null>(null);
   const prevTunEnabledRef = useRef<boolean | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
@@ -167,12 +172,18 @@ export const App: React.FC = () => {
   regionPrefRef.current = regionPref;
   const googleProbesRef = useRef(googleProbes);
   googleProbesRef.current = googleProbes;
-  const busyActionsRef = useRef(busyActions);
-  busyActionsRef.current = busyActions;
+  const busyCountsRef = useRef(busyCounts);
+  busyCountsRef.current = busyCounts;
   const purityReportsRef = useRef(purityReports);
   purityReportsRef.current = purityReports;
   const statusRef = useRef(status);
   statusRef.current = status;
+  const proxiesRef = useRef(proxies);
+  proxiesRef.current = proxies;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const updatePhaseRef = useRef(updatePhase);
+  updatePhaseRef.current = updatePhase;
   const activeProfileIdRef = useRef<string | null>(null);
   activeProfileIdRef.current = status?.activeProfileId ?? null;
   const mountedRef = useRef(true);
@@ -373,6 +384,79 @@ export const App: React.FC = () => {
     []
   );
 
+  const runSilentGoogleProbe = useCallback((proxiesSnap: ProxiesPayload | null) => {
+    if (!isTauriEnv() || !statusRef.current?.running || !proxiesSnap) return;
+    const groups = proxiesSnap.groups ?? [];
+    const activeGroup =
+      groups.find((g) => g.name === selectedGroupNameRef.current) ??
+      pickDefaultGroup(groups);
+    const firstSelector = groups.find((g) => g.groupType === "Selector") ?? null;
+    const recommendGroup = !activeGroup
+      ? firstSelector
+      : activeGroup.groupType === "Selector"
+      ? activeGroup
+      : firstSelector ?? activeGroup;
+    const candidates = getGoogleCandidateNodes(
+      proxiesSnap,
+      recommendGroup ?? null,
+      regionPrefRef.current
+    ).slice(0, 12);
+    const hasUncached = candidates.some((n) => !googleProbesRef.current[n]);
+    if (candidates.length === 0 || !hasUncached) return;
+    if (googleProbeInFlightRef.current) {
+      pendingGoogleProbeRef.current = true;
+      return;
+    }
+    const reqEpoch = googleProbeEpochRef.current;
+    const reqProfileId = activeProfileIdRef.current;
+    pendingGoogleProbeRef.current = false;
+    googleProbeInFlightRef.current = true;
+    setProbingGoogle(true);
+    void api
+      .probeGoogleFriendlyNodes(candidates)
+      .then((res) => {
+        if (
+          !mountedRef.current ||
+          reqEpoch !== googleProbeEpochRef.current ||
+          reqProfileId !== activeProfileIdRef.current
+        ) {
+          return;
+        }
+        setGoogleProbes((prev) => {
+          const next = { ...prev };
+          for (const item of res) {
+            next[item.nodeName] = item;
+          }
+          googleProbesRef.current = next;
+          if (reqProfileId) {
+            writeGoogleProbesCache(reqProfileId, next);
+          }
+          return next;
+        });
+        void api
+          .getProxies()
+          .then((updated) => {
+            if (mountedRef.current && statusRef.current?.running) {
+              setProxies(updated);
+            }
+          })
+          .catch(() => {});
+      })
+      .catch(() => {
+        // Silent failure for background probe
+      })
+      .finally(() => {
+        googleProbeInFlightRef.current = false;
+        if (mountedRef.current) {
+          setProbingGoogle(false);
+          if (pendingGoogleProbeRef.current && statusRef.current?.running) {
+            pendingGoogleProbeRef.current = false;
+            runSilentGoogleProbe(proxiesRef.current);
+          }
+        }
+      });
+  }, []);
+
   const runAutoDisplayRefresh = useCallback(
     async (
       coreRunning: boolean,
@@ -380,7 +464,8 @@ export const App: React.FC = () => {
       latestReport: PurityReport | null,
       probedIp: QuickIpInfo | null,
       forcePurity = false,
-      existingDelayPromise?: Promise<ProxiesPayload | null>
+      existingDelayPromise?: Promise<ProxiesPayload | null>,
+      bypassOpenGuard = false
     ) => {
       if (!isTauriEnv() || !coreRunning) return;
 
@@ -413,8 +498,11 @@ export const App: React.FC = () => {
         Boolean(latestReport?.nodeName) &&
         latestReport!.nodeName !== currentNodeLabel;
       const recentlyCheckedForOpen =
-        !Number.isNaN(checkedTs) && Date.now() - checkedTs < OPEN_PURITY_GUARD_MS;
+        !bypassOpenGuard &&
+        !Number.isNaN(checkedTs) &&
+        Date.now() - checkedTs < OPEN_PURITY_GUARD_MS;
       const isStale =
+        bypassOpenGuard ||
         !latestReport ||
         !latestReport.googleGemini ||
         ipChanged ||
@@ -423,9 +511,9 @@ export const App: React.FC = () => {
         Number.isNaN(checkedTs) ||
         Date.now() - checkedTs >= AUTO_PURITY_COOLDOWN_MS;
 
-      if (isStale && !busyActionsRef.current.has("purity")) {
+      if (isStale && (busyCountsRef.current.get("purity") ?? 0) === 0) {
         if (autoPurityInFlightRef.current) {
-          if (nodeChanged || ipChanged || forcePurity) {
+          if (nodeChanged || ipChanged || forcePurity || bypassOpenGuard) {
             pendingAutoPurityRef.current = true;
           }
         } else {
@@ -437,22 +525,25 @@ export const App: React.FC = () => {
             .runPurityCheck(true)
             .then((report) => {
               if (!mountedRef.current || reqEpoch !== purityEpochRef.current) return;
+              const ipSeq = ++ipReqSeqRef.current;
               setPurityReports((prev) =>
                 [report, ...prev.filter((r) => r.id !== report.id)].slice(0, 30)
               );
               const okLatency =
                 report.sources.find((s) => s.status === "ok")?.latencyMs ?? 0;
-              setIpError(null);
-              setQuickIp({
-                ip: report.exitIp,
-                country: report.country,
-                city: report.city,
-                asn: report.asn,
-                isp: report.isp,
-                latencyMs: okLatency,
-                checkedAt: report.checkedAt,
-                viaProxy: true,
-              });
+              if (ipSeq === ipReqSeqRef.current) {
+                setIpError(null);
+                setQuickIp({
+                  ip: report.exitIp,
+                  country: report.country,
+                  city: report.city,
+                  asn: report.asn,
+                  isp: report.isp,
+                  latencyMs: okLatency,
+                  checkedAt: report.checkedAt,
+                  viaProxy: true,
+                });
+              }
             })
             .catch(() => {
               // Silent failure for background refresh
@@ -463,13 +554,18 @@ export const App: React.FC = () => {
                 setAutoPurityChecking(false);
                 if (pendingAutoPurityRef.current && statusRef.current?.running) {
                   pendingAutoPurityRef.current = false;
-                  void runAutoDisplayRefresh(
-                    true,
-                    proxiesSnap,
-                    purityReportsRef.current[0] ?? null,
-                    null,
-                    true
-                  );
+                  void handleProbeQuickIp().then((latestIp) => {
+                    if (!mountedRef.current || !statusRef.current?.running) return;
+                    void runAutoDisplayRefresh(
+                      true,
+                      proxiesRef.current,
+                      purityReportsRef.current[0] ?? null,
+                      latestIp,
+                      true,
+                      undefined,
+                      true
+                    );
+                  });
                 }
               }
             });
@@ -478,74 +574,14 @@ export const App: React.FC = () => {
 
       // 3. Wait for active-node delay test to finish before concurrent AI candidate probes
       await delayPromise;
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !statusRef.current?.running) return;
 
       // Silently probe uncached AI-friendly candidate nodes on open (up to 12, 8 concurrent)
-      if (proxiesSnap && !googleProbeInFlightRef.current) {
-        const groups = proxiesSnap.groups ?? [];
-        const activeGroup =
-          groups.find((g) => g.name === selectedGroupNameRef.current) ??
-          pickDefaultGroup(groups);
-        const firstSelector = groups.find((g) => g.groupType === "Selector") ?? null;
-        const recommendGroup = !activeGroup
-          ? firstSelector
-          : activeGroup.groupType === "Selector"
-          ? activeGroup
-          : firstSelector ?? activeGroup;
-        const candidates = getGoogleCandidateNodes(
-          proxiesSnap,
-          recommendGroup ?? null,
-          regionPrefRef.current
-        ).slice(0, 12);
-        const hasUncached = candidates.some((n) => !googleProbesRef.current[n]);
-        if (candidates.length > 0 && hasUncached) {
-          const reqEpoch = googleProbeEpochRef.current;
-          const reqProfileId = activeProfileIdRef.current;
-          googleProbeInFlightRef.current = true;
-          setProbingGoogle(true);
-          void api
-            .probeGoogleFriendlyNodes(candidates)
-            .then((res) => {
-              if (
-                !mountedRef.current ||
-                reqEpoch !== googleProbeEpochRef.current ||
-                reqProfileId !== activeProfileIdRef.current
-              ) {
-                return;
-              }
-              setGoogleProbes((prev) => {
-                const next = { ...prev };
-                for (const item of res) {
-                  next[item.nodeName] = item;
-                }
-                googleProbesRef.current = next;
-                if (reqProfileId) {
-                  writeGoogleProbesCache(reqProfileId, next);
-                }
-                return next;
-              });
-              void api
-                .getProxies()
-                .then((updated) => {
-                  if (mountedRef.current) {
-                    setProxies(updated);
-                  }
-                })
-                .catch(() => {});
-            })
-            .catch(() => {
-              // Silent failure for background probe
-            })
-            .finally(() => {
-              googleProbeInFlightRef.current = false;
-              if (mountedRef.current) {
-                setProbingGoogle(false);
-              }
-            });
-        }
+      if (proxiesSnap) {
+        runSilentGoogleProbe(proxiesSnap);
       }
     },
-    [testActiveLeafDelayWithRetry]
+    [handleProbeQuickIp, runSilentGoogleProbe, testActiveLeafDelayWithRetry]
   );
 
   const refreshAll = useCallback(
@@ -624,9 +660,32 @@ export const App: React.FC = () => {
 
     const syncStatus = async () => {
       if (document.hidden) return;
+      const counts = busyCountsRef.current;
+      if (
+        (counts.get("core") ?? 0) > 0 ||
+        (counts.get("tun") ?? 0) > 0 ||
+        (counts.get("settings") ?? 0) > 0 ||
+        (counts.get("downloadCore") ?? 0) > 0 ||
+        (counts.get("relaunch") ?? 0) > 0 ||
+        updatePhaseRef.current !== null
+      ) {
+        return;
+      }
+      const seq = ++statusSeqRef.current;
       try {
         const s = await api.getCoreStatus();
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== statusSeqRef.current) return;
+        const c2 = busyCountsRef.current;
+        if (
+          (c2.get("core") ?? 0) > 0 ||
+          (c2.get("tun") ?? 0) > 0 ||
+          (c2.get("settings") ?? 0) > 0 ||
+          (c2.get("downloadCore") ?? 0) > 0 ||
+          (c2.get("relaunch") ?? 0) > 0 ||
+          updatePhaseRef.current !== null
+        ) {
+          return;
+        }
         const prevTun = prevTunEnabledRef.current;
         prevTunEnabledRef.current = s.tunEnabled;
         setStatus(s);
@@ -820,16 +879,22 @@ export const App: React.FC = () => {
     prevRunningRef.current = curRunning;
 
     if (prevRunning === null) return;
+    let cancelled = false;
     let bootTimer: number | undefined;
     if (!prevRunning && curRunning) {
       const proxiesPromise = api.getProxies().catch(() => null);
       void proxiesPromise.then((p) => {
-        if (p && mountedRef.current) setProxies(p);
+        if (!cancelled && p && mountedRef.current && statusRef.current?.running) setProxies(p);
       });
-      api.getRules().then(setRules).catch(() => {});
+      api
+        .getRules()
+        .then((r) => {
+          if (!cancelled && mountedRef.current && statusRef.current?.running) setRules(r);
+        })
+        .catch(() => {});
       bootTimer = window.setTimeout(() => {
         void Promise.all([handleProbeQuickIp(), proxiesPromise]).then(([probedIp, fetchedProxies]) => {
-          if (!mountedRef.current) return;
+          if (cancelled || !mountedRef.current || !statusRef.current?.running) return;
           lastOpenRefreshTsRef.current = Date.now();
           void runAutoDisplayRefresh(
             true,
@@ -841,9 +906,13 @@ export const App: React.FC = () => {
         });
       }, 450);
     } else if (prevRunning && !curRunning) {
+      window.clearTimeout(selectTimerRef.current);
+      selectSeqRef.current += 1;
       purityEpochRef.current += 1;
       googleProbeEpochRef.current += 1;
       pendingAutoPurityRef.current = false;
+      pendingGoogleProbeRef.current = false;
+      setSwitchingProxy(false);
       setProxies(null);
       setSpeedHistory([]);
       setChainsPaused(false);
@@ -854,6 +923,7 @@ export const App: React.FC = () => {
       void handleProbeQuickIp();
     }
     return () => {
+      cancelled = true;
       if (bootTimer !== undefined) {
         window.clearTimeout(bootTimer);
       }
@@ -869,9 +939,9 @@ export const App: React.FC = () => {
       showToast("当前处于浏览器预览模式，请在桌面端运行", true);
       return false;
     }
-    setBusyActions((prev) => {
-      const next = new Set(prev);
-      next.add(key);
+    setBusyCounts((prev) => {
+      const next = new Map(prev);
+      next.set(key, (next.get(key) ?? 0) + 1);
       return next;
     });
     try {
@@ -882,10 +952,12 @@ export const App: React.FC = () => {
       showToast(String(err), true);
       return false;
     } finally {
-      setBusyActions((prev) => {
-        if (!prev.has(key)) return prev;
-        const next = new Set(prev);
-        next.delete(key);
+      setBusyCounts((prev) => {
+        const cur = prev.get(key) ?? 0;
+        if (cur <= 0) return prev;
+        const next = new Map(prev);
+        if (cur <= 1) next.delete(key);
+        else next.set(key, cur - 1);
         return next;
       });
     }
@@ -901,7 +973,9 @@ export const App: React.FC = () => {
 
   const handleStartStopCore = () =>
     runAction("core", async () => {
+      statusSeqRef.current += 1;
       const next = status?.running ? await api.stopCore() : await api.startCore();
+      prevTunEnabledRef.current = next.tunEnabled;
       setStatus(next);
     }, status?.running ? "内核已停止" : "内核已安全启动");
 
@@ -920,6 +994,8 @@ export const App: React.FC = () => {
 
   const handleToggleTun = (enable: boolean) =>
     runAction("tun", async () => {
+      statusSeqRef.current += 1;
+      purityEpochRef.current += 1;
       const next = await api.toggleTunMode(enable);
       prevTunEnabledRef.current = next.tunEnabled;
       setStatus(next);
@@ -946,6 +1022,8 @@ export const App: React.FC = () => {
 
   const handleChangeMode = (mode: ProxyMode) =>
     runAction("mode", async () => {
+      statusSeqRef.current += 1;
+      purityEpochRef.current += 1;
       const next = await api.setProxyMode(mode);
       setStatus(next);
       window.clearTimeout(modeTimerRef.current);
@@ -962,21 +1040,24 @@ export const App: React.FC = () => {
       const viaProxySnapshot = Boolean(statusRef.current?.running);
       const report = await api.runPurityCheck(compareDirect);
       if (!mountedRef.current || reqEpoch !== purityEpochRef.current) return;
+      const ipSeq = ++ipReqSeqRef.current;
       setPurityReports((prev) =>
         [report, ...prev.filter((r) => r.id !== report.id)].slice(0, 30)
       );
       const okLatency = report.sources.find((s) => s.status === "ok")?.latencyMs ?? 0;
-      setIpError(null);
-      setQuickIp({
-        ip: report.exitIp,
-        country: report.country,
-        city: report.city,
-        asn: report.asn,
-        isp: report.isp,
-        latencyMs: okLatency,
-        checkedAt: report.checkedAt,
-        viaProxy: viaProxySnapshot,
-      });
+      if (ipSeq === ipReqSeqRef.current) {
+        setIpError(null);
+        setQuickIp({
+          ip: report.exitIp,
+          country: report.country,
+          city: report.city,
+          asn: report.asn,
+          isp: report.isp,
+          latencyMs: okLatency,
+          checkedAt: report.checkedAt,
+          viaProxy: viaProxySnapshot,
+        });
+      }
       showToast(`检测完成：出口 ${report.exitIp} · 纯净度 ${report.score} 分`);
     });
 
@@ -999,6 +1080,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSelectNode = async (group: string, node: string) => {
+    window.clearTimeout(selectTimerRef.current);
     const seq = ++selectSeqRef.current;
     purityEpochRef.current += 1;
     setSwitchingProxy(true);
@@ -1010,11 +1092,10 @@ export const App: React.FC = () => {
       if (!mountedRef.current || seq !== selectSeqRef.current) return;
       setProxies(updatedProxies);
       showToast(`已切换 ${group} → ${node}（旧连接已断开）`);
-      window.clearTimeout(selectTimerRef.current);
       selectTimerRef.current = window.setTimeout(() => {
         void handleProbeQuickIp()
           .then((probedIp) => {
-            if (!mountedRef.current || seq !== selectSeqRef.current) return;
+            if (!mountedRef.current || seq !== selectSeqRef.current || !statusRef.current?.running) return;
             lastOpenRefreshTsRef.current = Date.now();
             void runAutoDisplayRefresh(
               true,
@@ -1054,6 +1135,7 @@ export const App: React.FC = () => {
       if (!isTauriEnv() || nodes.length === 0 || googleProbeInFlightRef.current) return;
       const reqEpoch = googleProbeEpochRef.current;
       const reqProfileId = activeProfileIdRef.current;
+      pendingGoogleProbeRef.current = false;
       googleProbeInFlightRef.current = true;
       setProbingGoogle(true);
       try {
@@ -1091,43 +1173,45 @@ export const App: React.FC = () => {
         googleProbeInFlightRef.current = false;
         if (mountedRef.current) {
           setProbingGoogle(false);
+          if (pendingGoogleProbeRef.current && statusRef.current?.running) {
+            pendingGoogleProbeRef.current = false;
+            runSilentGoogleProbe(proxiesRef.current);
+          }
         }
       }
     },
-    [showToast]
+    [runSilentGoogleProbe, showToast]
   );
 
-  const handleChangeTheme = async (theme: ThemeMode) => {
-    if (!settings || settings.theme === theme) return;
-    const prev = settings;
-    const next: AppSettings = { ...settings, theme };
-    setSettings(next);
-    if (!isTauriEnv()) return;
-    try {
-      await api.saveSettings(next);
-    } catch (err) {
-      if (mountedRef.current) {
-        setSettings(prev);
+  const handleChangeTheme = (theme: ThemeMode) =>
+    runAction("settings", async () => {
+      const prev = settingsRef.current;
+      if (!prev || prev.theme === theme) return;
+      const next: AppSettings = { ...prev, theme };
+      setSettings(next);
+      try {
+        const saved = await api.saveSettings(next);
+        if (mountedRef.current) setSettings(saved);
+      } catch (err) {
+        if (mountedRef.current) setSettings(prev);
+        throw err;
       }
-      showToast(String(err), true);
-    }
-  };
+    });
 
-  const handleChangeIconStyle = async (iconStyle: IconStyle) => {
-    if (!settings || (settings.iconStyle ?? "auto") === iconStyle) return;
-    const prev = settings;
-    const next: AppSettings = { ...settings, iconStyle };
-    setSettings(next);
-    if (!isTauriEnv()) return;
-    try {
-      await api.saveSettings(next);
-    } catch (err) {
-      if (mountedRef.current) {
-        setSettings(prev);
+  const handleChangeIconStyle = (iconStyle: IconStyle) =>
+    runAction("settings", async () => {
+      const prev = settingsRef.current;
+      if (!prev || (prev.iconStyle ?? "auto") === iconStyle) return;
+      const next: AppSettings = { ...prev, iconStyle };
+      setSettings(next);
+      try {
+        const saved = await api.saveSettings(next);
+        if (mountedRef.current) setSettings(saved);
+      } catch (err) {
+        if (mountedRef.current) setSettings(prev);
+        throw err;
       }
-      showToast(String(err), true);
-    }
-  };
+    });
 
   useEffect(() => {
     if (page === "rules" && isTauriEnv()) {
@@ -1138,8 +1222,9 @@ export const App: React.FC = () => {
   const meta = PAGE_TITLES[page];
   const activeProfile = profiles.find((p) => p.id === status?.activeProfileId) ?? null;
 
-  const handleRefreshProfile = (id: string) =>
-    runAction(
+  const handleRefreshProfile = (id: string): Promise<void> => {
+    if (refreshingProfileId !== null || isBusy("profile")) return Promise.resolve();
+    return runAction(
       "profile",
       async () => {
         setRefreshingProfileId(id);
@@ -1147,6 +1232,9 @@ export const App: React.FC = () => {
           await api.refreshProfile(id);
           const isCurrent = id === activeProfileIdRef.current;
           if (isCurrent) {
+            window.clearTimeout(selectTimerRef.current);
+            selectSeqRef.current += 1;
+            setSwitchingProxy(false);
             purityEpochRef.current += 1;
             googleProbeEpochRef.current += 1;
             googleProbesRef.current = {};
@@ -1160,6 +1248,7 @@ export const App: React.FC = () => {
       },
       "订阅已更新"
     );
+  };
 
   const [windowFocused, setWindowFocused] = useState<boolean>(() =>
     typeof document === "undefined" ? true : document.hasFocus()
@@ -1189,6 +1278,7 @@ export const App: React.FC = () => {
         memoryBytes={coreMemory ?? stream.memory}
         activeProfile={activeProfile}
         refreshingProfile={Boolean(activeProfile && refreshingProfileId === activeProfile.id)}
+        profileBusy={isBusy("profile") || Boolean(refreshingProfileId)}
         onRefreshProfile={handleRefreshProfile}
         iconStyle={settings?.iconStyle ?? "auto"}
         isDark={resolvedDark}
@@ -1200,7 +1290,7 @@ export const App: React.FC = () => {
           subtitle={meta.subtitle}
           status={status}
           latestPurity={purityReports[0] ?? null}
-          checkingPurity={busyActions.has("purity") || autoPurityChecking}
+          checkingPurity={isBusy("purity") || autoPurityChecking}
           onOpenPurity={() => setPage("purity")}
           onQuickPurityCheck={() => handlePurityCheck(true)}
         />
@@ -1285,10 +1375,11 @@ export const App: React.FC = () => {
                 setFrozenChainsStream(chainsPaused ? null : stream);
                 setChainsPaused((p) => !p);
               }}
-              onCloseConnection={async (id) => {
+              onCloseConnection={async (id, silent = false) => {
                 try {
                   await api.closeConnection(id);
                 } catch (err) {
+                  if (silent) throw err;
                   showToast(String(err), true);
                 }
               }}
@@ -1316,7 +1407,7 @@ export const App: React.FC = () => {
               rules={rules}
               coreRunning={Boolean(status?.running)}
               activeProfileName={status?.activeProfileName ?? null}
-              busy={busyActions.has("rules")}
+              busy={isBusy("rules")}
               onRefresh={() =>
                 runAction("rules", async () => {
                   setRules(await api.getRules());
@@ -1328,7 +1419,7 @@ export const App: React.FC = () => {
           {page === "purity" && (
             <IpPurity
               reports={purityReports}
-              busy={busyActions.has("purity") || autoPurityChecking}
+              busy={isBusy("purity") || autoPurityChecking}
               coreRunning={Boolean(status?.running)}
               proxies={proxies}
               selectedGroupName={selectedGroupName}
@@ -1348,7 +1439,7 @@ export const App: React.FC = () => {
             <Profiles
               profiles={profiles}
               status={status}
-              busy={busyActions.has("profile")}
+              busy={isBusy("profile")}
               refreshingProfileId={refreshingProfileId}
               onImportRemote={(name, url, intervalHours) =>
                 runActionBool("profile", async () => {
@@ -1392,6 +1483,9 @@ export const App: React.FC = () => {
                 runAction("profile", async () => {
                   const s = await api.activateProfile(id);
                   setStatus(s);
+                  window.clearTimeout(selectTimerRef.current);
+                  selectSeqRef.current += 1;
+                  setSwitchingProxy(false);
                   purityEpochRef.current += 1;
                   googleProbeEpochRef.current += 1;
                   googleProbesRef.current = {};
@@ -1404,8 +1498,21 @@ export const App: React.FC = () => {
               }
               onDelete={(id) =>
                 runAction("profile", async () => {
+                  const wasActive = id === activeProfileIdRef.current;
                   await api.deleteProfile(id);
-                  await refreshAll();
+                  if (wasActive) {
+                    window.clearTimeout(selectTimerRef.current);
+                    selectSeqRef.current += 1;
+                    setSwitchingProxy(false);
+                    purityEpochRef.current += 1;
+                    googleProbeEpochRef.current += 1;
+                    googleProbesRef.current = {};
+                    setGoogleProbes({});
+                    clearGoogleProbesCache();
+                    setChainsPaused(false);
+                    setFrozenChainsStream(null);
+                  }
+                  await refreshAll(wasActive && Boolean(statusRef.current?.running));
                 }, "配置已删除")
               }
               onReadContent={(id) => api.getProfileContent(id)}
@@ -1481,14 +1588,14 @@ export const App: React.FC = () => {
               settings={settings}
               status={status}
               busy={
-                busyActions.has("settings") ||
-                busyActions.has("downloadCore") ||
-                busyActions.has("privacy") ||
-                busyActions.has("relaunch") ||
+                isBusy("settings") ||
+                isBusy("downloadCore") ||
+                isBusy("privacy") ||
+                isBusy("relaunch") ||
                 updatePhase !== null
               }
               onSave={(next) =>
-                runAction("settings", async () => {
+                runActionBool("settings", async () => {
                   try {
                     const saved = await api.saveSettings(next);
                     setSettings(saved);
@@ -1510,6 +1617,7 @@ export const App: React.FC = () => {
                   purityEpochRef.current += 1;
                   googleProbeEpochRef.current += 1;
                   pendingAutoPurityRef.current = false;
+                  pendingGoogleProbeRef.current = false;
                   setPurityReports([]);
                   googleProbesRef.current = {};
                   setGoogleProbes({});

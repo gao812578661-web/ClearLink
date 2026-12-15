@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   GitBranch,
   Pause,
@@ -16,7 +16,7 @@ interface AppChainsProps {
   stream: ClashConnectionsStream;
   paused: boolean;
   onTogglePause: () => void;
-  onCloseConnection: (id: string) => Promise<void>;
+  onCloseConnection: (id: string, silent?: boolean) => Promise<void>;
   onCloseProcess: (processName: string) => Promise<void>;
   onCloseAll: () => Promise<void>;
 }
@@ -98,6 +98,7 @@ export const AppChains: React.FC<AppChainsProps> = ({
 }) => {
   const [search, setSearch] = useState("");
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
+  const canvasInnerRef = useRef<HTMLDivElement | null>(null);
   const [hoveredNodeKey, setHoveredNodeKey] = useState<string | null>(null);
 
   const focusNodeKey = hoveredNodeKey ?? selectedNodeKey;
@@ -378,7 +379,7 @@ export const AppChains: React.FC<AppChainsProps> = ({
     const ids = Array.from(new Set(selectedQuads.flatMap((q) => q.connIds)));
     for (const id of ids.slice(0, 40)) {
       try {
-        await onCloseConnection(id);
+        await onCloseConnection(id, true);
       } catch {
         // ignore connections that already closed
       }
@@ -486,10 +487,13 @@ export const AppChains: React.FC<AppChainsProps> = ({
           <div
             className="flex-1 overflow-auto relative"
             onClick={(e) => {
-              if (e.target === e.currentTarget) setSelectedNodeKey(null);
+              if (e.target === e.currentTarget || e.target === canvasInnerRef.current) {
+                setSelectedNodeKey(null);
+              }
             }}
           >
             <div
+              ref={canvasInnerRef}
               className="relative min-w-[840px] w-full"
               style={{ height: `${graph.canvasHeight}px` }}
             >

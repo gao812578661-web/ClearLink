@@ -648,6 +648,59 @@ pub(crate) fn floor_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
+pub(crate) fn parse_mihomo_asset_from_expanded_html(
+    html: &str,
+    tag: &str,
+    preferred_names: &[String],
+) -> Option<(String, String, String)> {
+    let prefix = format!("/MetaCubeX/mihomo/releases/download/{tag}/");
+    for asset_name in preferred_names {
+        let mut search_from = 0usize;
+        while let Some(rel_pos) = html[search_from..].find(&prefix) {
+            let link_start = search_from + rel_pos;
+            let name_start = link_start + prefix.len();
+            let name_end_rel = html[name_start..]
+                .find(|c: char| {
+                    matches!(c, '"' | '\'' | '?' | '#' | '<' | ' ' | '\n' | '\r' | '\t')
+                })
+                .unwrap_or(html.len() - name_start);
+            let found_name = &html[name_start..name_start + name_end_rel];
+            search_from = name_start + name_end_rel;
+
+            if found_name != asset_name.as_str() {
+                continue;
+            }
+
+            let next_link_end = html[search_from..]
+                .find(&prefix)
+                .map(|r| search_from + r)
+                .unwrap_or(html.len());
+            let win_end = floor_char_boundary(html, link_start.saturating_add(1200).min(next_link_end));
+            if win_end <= link_start {
+                continue;
+            }
+            let slice = &html[link_start..win_end];
+            if let Some(sha_pos) = slice.find("sha256:") {
+                let hex_start = sha_pos + 7;
+                let hex_end = hex_start + 64;
+                if hex_end <= slice.len() && slice.is_char_boundary(hex_end) {
+                    let candidate = &slice[hex_start..hex_end];
+                    if is_valid_sha256_hex(candidate) {
+                        let dl_url = format!(
+                            "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
+                        );
+                        return Some((
+                            asset_name.clone(),
+                            dl_url,
+                            candidate.to_ascii_lowercase(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 pub(crate) fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -784,29 +837,10 @@ async fn fallback_resolve_via_github_releases(
         if let Ok(resp) = client.get(&expanded_url).send().await {
             if resp.status().is_success() {
                 if let Ok(html) = resp.text().await {
-                    for asset_name in &preferred_names {
-                        if let Some(pos) = html.find(asset_name.as_str()) {
-                            let window_end = floor_char_boundary(&html, pos.saturating_add(1200));
-                            let slice = &html[pos..window_end];
-                            if let Some(sha_pos) = slice.find("sha256:") {
-                                let hex_start = sha_pos + 7;
-                                let hex_end = hex_start + 64;
-                                if hex_end <= slice.len() && slice.is_char_boundary(hex_end) {
-                                    let candidate = &slice[hex_start..hex_end];
-                                    if is_valid_sha256_hex(candidate) {
-                                        let dl_url = format!(
-                                            "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
-                                        );
-                                        return Ok((
-                                            tag,
-                                            asset_name.clone(),
-                                            dl_url,
-                                            candidate.to_ascii_lowercase(),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
+                    if let Some((asset_name, dl_url, sha)) =
+                        parse_mihomo_asset_from_expanded_html(&html, &tag, &preferred_names)
+                    {
+                        return Ok((tag, asset_name, dl_url, sha));
                     }
                 }
             }
@@ -1209,5 +1243,27 @@ mod tests {
         .unwrap();
         let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
         assert_eq!(doc["bind-address"].as_str(), Some("*"));
+    }
+
+    #[test]
+    fn test_parse_mihomo_asset_from_expanded_html_boundary() {
+        let preferred = vec!["mihomo-windows-amd64-compatible-v1.19.0.zip".to_string()];
+        let multibyte = "中文".repeat(600);
+        let html = format!(
+            r#"<a href="/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-compatible-v1.19.0.zip.sha256"></a>
+               <a href="/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-compatible-v1.19.0.zip"></a>{multibyte}
+               <a href="/MetaCubeX/mihomo/releases/download/v1.19.0/other.zip"></a>
+               <span>sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</span>"#
+        );
+        assert!(parse_mihomo_asset_from_expanded_html(&html, "v1.19.0", &preferred).is_none());
+
+        let ok_html = r#"
+            <a href="/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-compatible-v1.19.0.zip"></a>
+            <span>sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span>
+        "#;
+        let (name, _, sha) =
+            parse_mihomo_asset_from_expanded_html(ok_html, "v1.19.0", &preferred).unwrap();
+        assert_eq!(name, "mihomo-windows-amd64-compatible-v1.19.0.zip");
+        assert_eq!(sha, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     }
 }

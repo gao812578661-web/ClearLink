@@ -23,7 +23,7 @@ use crate::commands::{
     stop_core, stop_core_internal, test_group_delays, test_proxy_delay, toggle_system_proxy,
     toggle_tun_mode, update_profile_url,
 };
-use crate::core::{clash_api, config, sysproxy, system};
+use crate::core::{config, sysproxy, system};
 use crate::models::ProxyMode;
 use crate::state::AppState;
 
@@ -494,20 +494,8 @@ pub fn run() {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = handle.state::<AppState>();
-                            let creds = {
-                                let mut guard = state.inner.lock().await;
-                                guard.meta.mode = next_mode.clone();
-                                let _ = config::save_meta(&guard.meta);
-                                match (&guard.controller_addr, &guard.controller_secret) {
-                                    (Some(a), Some(s)) if guard.child.is_some() => {
-                                        Some((a.clone(), s.clone()))
-                                    }
-                                    _ => None,
-                                }
-                            };
-                            if let Some((addr, secret)) = creds {
-                                let _ = clash_api::set_mode(&addr, &secret, &next_mode).await;
-                            }
+                            let _ = crate::commands::set_proxy_mode_internal(&state, next_mode)
+                                .await;
                             sync_tray_menu(&handle, &state).await;
                         });
                     }

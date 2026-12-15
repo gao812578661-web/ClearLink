@@ -941,7 +941,23 @@ try {
         Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
     }
 
-    Copy-Item -LiteralPath $target -Destination $backup -Force
+    $backedUp = $false
+    for ($b = 0; $b -lt 15; $b++) {
+        try {
+            Copy-Item -LiteralPath $target -Destination $backup -Force
+            $backedUp = $true
+            break
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    if (-not $backedUp) {
+        if (Test-Path -LiteralPath $staged) {
+            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+        }
+        Start-Process -FilePath $target -WorkingDirectory $workDir | Out-Null
+        exit 1
+    }
 
     $replaced = $false
     for ($i = 0; $i -lt 15; $i++) {

@@ -189,12 +189,34 @@ async fn query_ipapi_is(client: &reqwest::Client) -> PuritySourceResult {
     let Ok(r) = resp else {
         return make_empty_source(provider, "error", latency_ms, None, "网络请求超时或失败");
     };
+    let status_code = r.status();
+    if !status_code.is_success() {
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            None,
+            &format!("HTTP {status_code}"),
+        );
+    }
 
     let Ok(v) = r.json::<serde_json::Value>().await else {
         return make_empty_source(provider, "error", latency_ms, None, "JSON 解析失败");
     };
+    let ip_val = v
+        .get("ip")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if v.get("error").is_some() || ip_val.is_none() {
+        let msg = v
+            .get("error")
+            .and_then(|x| x.as_str())
+            .unwrap_or("返回无效数据或触发限流");
+        return make_empty_source(provider, "error", latency_ms, None, msg);
+    }
 
-    let ip = v.get("ip").and_then(|x| x.as_str()).map(String::from);
+    let ip = ip_val.map(String::from);
     let country = v
         .get("location")
         .and_then(|l| l.get("country"))

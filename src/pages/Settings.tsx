@@ -25,7 +25,7 @@ interface SettingsProps {
   settings: AppSettings | null;
   status: CoreStatus | null;
   busy: boolean;
-  onSave: (next: AppSettings) => Promise<void>;
+  onSave: (next: AppSettings) => Promise<boolean>;
   onNotify: (text: string, isError?: boolean) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeIconStyle: (iconStyle: IconStyle) => void;
@@ -63,7 +63,10 @@ export const Settings: React.FC<SettingsProps> = ({
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [portInput, setPortInput] = useState<string>(settings ? String(settings.mixedPort) : "8080");
   const prevSettingsRef = useRef<AppSettings | null>(settings);
-  const forceSyncOnSaveRef = useRef(false);
+  const formRef = useRef<AppSettings | null>(form);
+  formRef.current = form;
+  const portInputRef = useRef<string>(portInput);
+  portInputRef.current = portInput;
   const portableUrl = updateInfo?.portableDownloadUrl;
 
   useEffect(() => {
@@ -74,46 +77,53 @@ export const Settings: React.FC<SettingsProps> = ({
       return;
     }
 
-    const forceSync = forceSyncOnSaveRef.current;
-    forceSyncOnSaveRef.current = false;
-
-    setForm((cur) => {
-      if (!cur || forceSync) {
-        setPortInput(String(settings.mixedPort));
-        return settings;
-      }
-
-      if (
-        prev &&
-        (Object.keys(settings) as (keyof AppSettings)[]).every(
-          (k) => k === "theme" || k === "iconStyle" || prev[k] === settings[k]
-        )
-      ) {
-        return {
-          ...cur,
-          theme: settings.theme,
-          iconStyle: settings.iconStyle,
-        };
-      }
-
-      const isDirty =
-        portInput !== String(prev?.mixedPort ?? cur.mixedPort) ||
-        (Object.keys(cur) as (keyof AppSettings)[]).some(
-          (k) => k !== "theme" && k !== "iconStyle" && cur[k] !== (prev?.[k] ?? settings[k])
-        );
-      if (isDirty) {
-        // Keep user's unsaved form edits on background refresh, only syncing theme/icon/TUN if changed externally
-        return {
-          ...cur,
-          theme: settings.theme,
-          iconStyle: settings.iconStyle,
-          enableTun: prev && prev.enableTun !== settings.enableTun ? settings.enableTun : cur.enableTun,
-        };
-      }
-
+    const cur = formRef.current;
+    if (!cur) {
+      setForm(settings);
       setPortInput(String(settings.mixedPort));
-      return settings;
-    });
+      return;
+    }
+
+    if (
+      prev &&
+      (Object.keys(settings) as (keyof AppSettings)[]).every(
+        (k) => k === "theme" || k === "iconStyle" || prev[k] === settings[k]
+      )
+    ) {
+      setForm((c) =>
+        c
+          ? {
+              ...c,
+              theme: settings.theme,
+              iconStyle: settings.iconStyle,
+            }
+          : settings
+      );
+      return;
+    }
+
+    const isDirty =
+      portInputRef.current !== String(prev?.mixedPort ?? cur.mixedPort) ||
+      (Object.keys(cur) as (keyof AppSettings)[]).some(
+        (k) => k !== "theme" && k !== "iconStyle" && cur[k] !== (prev?.[k] ?? settings[k])
+      );
+    if (isDirty) {
+      setForm((c) =>
+        c
+          ? {
+              ...c,
+              theme: settings.theme,
+              iconStyle: settings.iconStyle,
+              enableTun:
+                prev && prev.enableTun !== settings.enableTun ? settings.enableTun : c.enableTun,
+            }
+          : settings
+      );
+      return;
+    }
+
+    setForm(settings);
+    setPortInput(String(settings.mixedPort));
   }, [settings]);
 
   if (!form) {
@@ -273,11 +283,12 @@ export const Settings: React.FC<SettingsProps> = ({
                     <button
                       key={t.id}
                       type="button"
+                      disabled={busy}
                       onClick={() => {
                         setForm((prev) => (prev ? { ...prev, theme: t.id } : prev));
                         onChangeTheme(t.id);
                       }}
-                      className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                         active ? "mac-segmented-item-active" : ""
                       }`}
                     >
@@ -303,11 +314,12 @@ export const Settings: React.FC<SettingsProps> = ({
                     <button
                       key={opt.id}
                       type="button"
+                      disabled={busy}
                       onClick={() => {
                         setForm((prev) => (prev ? { ...prev, iconStyle: opt.id } : prev));
                         onChangeIconStyle(opt.id);
                       }}
-                      className="p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer"
+                      className="p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                       style={{
                         backgroundColor: active ? "var(--accent-soft)" : "var(--bg-subtle)",
                         borderColor: active ? "var(--accent)" : "var(--border-hairline)",
@@ -398,15 +410,15 @@ export const Settings: React.FC<SettingsProps> = ({
                 }}
                 onBlur={() => {
                   const parsed = Number(portInput);
-                  const valid =
+                  if (
                     portInput.trim() !== "" &&
                     Number.isInteger(parsed) &&
                     parsed >= 1024 &&
                     parsed <= 65535
-                      ? parsed
-                      : 8080;
-                  setPortInput(String(valid));
-                  setForm((prev) => (prev ? { ...prev, mixedPort: valid } : prev));
+                  ) {
+                    setPortInput(String(parsed));
+                    setForm((prev) => (prev ? { ...prev, mixedPort: parsed } : prev));
+                  }
                 }}
                 placeholder="1024 - 65535（默认 8080）"
                 className="w-full px-3 py-2 rounded-[9px] border bg-transparent outline-none font-mono tabular-nums"
@@ -611,7 +623,7 @@ export const Settings: React.FC<SettingsProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => {
+            onClick={async () => {
               const parsed = Number(portInput);
               if (
                 portInput.trim() === "" ||
@@ -625,8 +637,12 @@ export const Settings: React.FC<SettingsProps> = ({
               const nextForm = { ...form, mixedPort: parsed };
               setPortInput(String(parsed));
               setForm(nextForm);
-              forceSyncOnSaveRef.current = true;
-              void onSave(nextForm);
+              const ok = await onSave(nextForm);
+              if (ok) {
+                prevSettingsRef.current = nextForm;
+                formRef.current = nextForm;
+                portInputRef.current = String(parsed);
+              }
             }}
             className="swift-btn-prominent inline-flex items-center gap-1.5 px-5 py-2 rounded-[9px] text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
           >

@@ -27,6 +27,7 @@ interface SidebarProps {
   memoryBytes?: number;
   activeProfile: ProfileItem | null;
   refreshingProfile: boolean;
+  profileBusy?: boolean;
   onRefreshProfile: (id: string) => void;
   iconStyle?: IconStyle;
   isDark?: boolean;
@@ -62,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   memoryBytes,
   activeProfile,
   refreshingProfile,
+  profileBusy = false,
   onRefreshProfile,
   iconStyle = "auto",
   isDark = false,
@@ -226,7 +228,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {activeProfile.sourceType === "remote" && (
                   <button
                     type="button"
-                    disabled={refreshingProfile}
+                    disabled={refreshingProfile || profileBusy}
                     onClick={(e) => {
                       e.stopPropagation();
                       onRefreshProfile(activeProfile.id);
