@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Power,
   ShieldCheck,
@@ -116,11 +116,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
   );
   const leaf = { name: resolved.leafName, node: resolved.leafNode };
 
+  const copiedIpTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedIpTimerRef.current), []);
+
   const handleCopyIp = async (ip: string) => {
     try {
       await navigator.clipboard.writeText(ip);
       setCopiedIp(true);
-      window.setTimeout(() => setCopiedIp(false), 1800);
+      window.clearTimeout(copiedIpTimerRef.current);
+      copiedIpTimerRef.current = window.setTimeout(() => setCopiedIp(false), 1800);
     } catch {
       // ignore clipboard errors
     }

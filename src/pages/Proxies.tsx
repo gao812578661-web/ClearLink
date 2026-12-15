@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Gauge,
   CheckCircle2,
@@ -71,6 +71,8 @@ export const Proxies: React.FC<ProxiesProps> = ({
   const [testingGroup, setTestingGroup] = useState(false);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [copiedIp, setCopiedIp] = useState(false);
+  const copiedIpTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedIpTimerRef.current), []);
 
   const groups = proxies?.groups ?? [];
   const activeGroup = useMemo(() => {
@@ -97,6 +99,10 @@ export const Proxies: React.FC<ProxiesProps> = ({
       ? activeGroup
       : firstSelector ?? activeGroup;
   }, [activeGroup, firstSelector]);
+  const recommendChain = useMemo(
+    () => resolveProxyChain(proxies, recommendGroup?.name ?? ""),
+    [proxies, recommendGroup?.name]
+  );
 
   const recommendations = useMemo(
     () =>
@@ -114,7 +120,8 @@ export const Proxies: React.FC<ProxiesProps> = ({
     () => new Set(recommendations.slice(0, 3).filter((r) => !r.unavailable).map((r) => r.nodeName)),
     [recommendations]
   );
-  const effectiveLeafName = primaryChain.leafName || primaryGroup?.now || "";
+  const effectiveLeafName =
+    recommendChain.leafName || recommendGroup?.now || primaryChain.leafName || primaryGroup?.now || "";
 
   const visibleNodes = useMemo(() => {
     if (!activeGroup) return [];
@@ -146,7 +153,8 @@ export const Proxies: React.FC<ProxiesProps> = ({
     try {
       await navigator.clipboard.writeText(ip);
       setCopiedIp(true);
-      window.setTimeout(() => setCopiedIp(false), 1800);
+      window.clearTimeout(copiedIpTimerRef.current);
+      copiedIpTimerRef.current = window.setTimeout(() => setCopiedIp(false), 1800);
     } catch {
       // ignore
     }
@@ -369,7 +377,13 @@ export const Proxies: React.FC<ProxiesProps> = ({
             return (
               <div
                 key={nodeName}
-                onClick={() => isSelectable && activeGroup && onSelectNode(activeGroup.name, nodeName)}
+                onClick={() =>
+                  isSelectable &&
+                  activeGroup &&
+                  !isSelected &&
+                  !switchingProxy &&
+                  onSelectNode(activeGroup.name, nodeName)
+                }
                 className={`mac-card p-3.5 transition-all flex flex-col justify-between gap-2.5 ${
                   isSelectable ? "cursor-pointer hover:scale-[1.005]" : "cursor-default"
                 }`}
@@ -393,8 +407,9 @@ export const Proxies: React.FC<ProxiesProps> = ({
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
+                    disabled={testingNode !== null || testingGroup}
                     onClick={(e) => handleNodeTest(nodeName, e)}
-                    className="text-[11px] px-2 py-0.5 rounded-md hover:opacity-80 cursor-pointer shrink-0"
+                    className="text-[11px] px-2 py-0.5 rounded-md hover:opacity-80 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
                     style={{
                       backgroundColor: "var(--bg-subtle)",
                       color: delayColor(delay),

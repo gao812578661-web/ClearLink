@@ -55,6 +55,7 @@ mod platform {
 
     static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
     static CHILD_JOB: AtomicIsize = AtomicIsize::new(0);
+    const ERROR_ACCESS_DENIED: u32 = 5;
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const SW_RESTORE: i32 = 9;
 
@@ -106,11 +107,14 @@ mod platform {
                 return None;
             }
 
-            let mut buf = vec![0u8; needed as usize];
+            let mut aligned_buf = vec![0u64; (needed as usize + 7) / 8];
+            let buf_bytes = aligned_buf.len() * size_of::<u64>();
+            let buf_start = aligned_buf.as_ptr() as usize;
+            let buf_end = buf_start + buf_bytes;
             let ok = GetTokenInformation(
                 token,
                 TokenUser,
-                buf.as_mut_ptr() as *mut _,
+                aligned_buf.as_mut_ptr() as *mut _,
                 needed,
                 &mut needed,
             );
@@ -119,9 +123,9 @@ mod platform {
                 return None;
             }
 
-            let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let token_user = &*(aligned_buf.as_ptr() as *const TOKEN_USER);
             let sid = token_user.User.Sid as *const SID;
-            if sid.is_null() {
+            if sid.is_null() || (sid as usize) < buf_start || (sid as usize) + size_of::<SID>() > buf_end {
                 return None;
             }
 
@@ -135,10 +139,15 @@ mod platform {
                 | ((ia[4] as u64) << 8)
                 | (ia[5] as u64);
 
-            let mut s = format!("S-{rev}-{auth_val}");
             let sub_ptr = addr_of!((*sid).SubAuthority) as *const u32;
+            let needed_sub_end = (sub_ptr as usize).saturating_add(sub_count.saturating_mul(size_of::<u32>()));
+            if needed_sub_end > buf_end {
+                return None;
+            }
+
+            let mut s = format!("S-{rev}-{auth_val}");
             for i in 0..sub_count {
-                let sub = *sub_ptr.add(i);
+                let sub = std::ptr::read_unaligned(sub_ptr.add(i));
                 s.push_str(&format!("-{sub}"));
             }
             Some(s)
@@ -176,10 +185,15 @@ mod platform {
 
     fn delete_registry_auto_launch() -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        if let Ok((key, _)) = hkcu.create_subkey(RUN_KEY) {
-            let _ = key.delete_value(APP_NAME);
+        match hkcu.open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE) {
+            Ok(key) => match key.delete_value(APP_NAME) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("删除开机启动注册表项失败: {e}")),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("打开开机启动注册表失败: {e}")),
         }
-        Ok(())
     }
 
     fn set_registry_auto_launch(val: &str) -> Result<(), String> {
@@ -283,10 +297,23 @@ mod platform {
             utf16_bytes.extend_from_slice(&unit.to_le_bytes());
         }
 
-        let xml_path =
-            std::env::temp_dir().join(format!("shadowrocket_autolaunch_{}.xml", std::process::id()));
-        std::fs::write(&xml_path, &utf16_bytes)
-            .map_err(|e| format!("写入计划任务配置失败: {e}"))?;
+        let data_dir = crate::core::config::app_data_dir();
+        let _ = std::fs::create_dir_all(&data_dir);
+        let xml_path = data_dir.join(format!(
+            ".autolaunch_{}_{}.xml",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&xml_path)
+                .map_err(|e| format!("创建计划任务临时配置失败: {e}"))?;
+            file.write_all(&utf16_bytes)
+                .map_err(|e| format!("写入计划任务配置失败: {e}"))?;
+        }
 
         let output_res = Command::new(schtasks_bin())
             .args([
@@ -438,6 +465,14 @@ mod platform {
             unsafe {
                 let handle = CreateMutexW(null_mut(), 0, wide_name.as_ptr());
                 if handle.is_null() {
+                    if GetLastError() == ERROR_ACCESS_DENIED {
+                        let hwnd = FindWindowW(null(), win_title.as_ptr());
+                        if hwnd != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                            SetForegroundWindow(hwnd);
+                        }
+                        return false;
+                    }
                     return true;
                 }
                 if GetLastError() == ERROR_ALREADY_EXISTS {

@@ -336,6 +336,7 @@ fn show_or_recreate_main_window(app: &AppHandle) {
 
 fn shutdown_cleanup(app: &AppHandle) {
     let state = app.state::<AppState>();
+    state.suppress_exit_watcher.store(true, Ordering::SeqCst);
     state.exiting.store(true, Ordering::SeqCst);
     state.schedule_notify.notify_one();
 
@@ -583,6 +584,7 @@ pub fn run() {
                     }
 
                     if !state.exiting.load(Ordering::SeqCst)
+                        && !state.suppress_exit_watcher.load(Ordering::SeqCst)
                         && crate::commands::check_core_exit_and_restore(&state).await
                     {
                         sync_tray_menu(&watch_handle, &state).await;

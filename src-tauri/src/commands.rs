@@ -91,7 +91,7 @@ pub fn build_status_from_inner(inner: &mut crate::state::RuntimeInner) -> CoreSt
     }
 }
 
-async fn stop_core_only(state: &AppState) -> (CoreStatus, u16) {
+async fn stop_core_only_locked(state: &AppState) -> (CoreStatus, u16) {
     let (child_to_kill, mixed_port) = {
         let mut guard = state.inner.lock().await;
         guard.controller_addr = None;
@@ -111,15 +111,22 @@ async fn stop_core_only(state: &AppState) -> (CoreStatus, u16) {
 }
 
 pub async fn stop_core_internal(state: &AppState) -> CoreStatus {
-    let (_, mixed_port) = stop_core_only(state).await;
+    let _core_guard = state.core_op_lock.lock().await;
+    stop_core_internal_locked(state).await
+}
+
+async fn stop_core_internal_locked(state: &AppState) -> CoreStatus {
+    let (_, mixed_port) = stop_core_only_locked(state).await;
     let _ = sysproxy::restore_system_proxy_if_owned(mixed_port);
     let mut guard = state.inner.lock().await;
     build_status_from_inner(&mut guard)
 }
 
-async fn start_core_once(state: &AppState) -> Result<CoreStatus, String> {
+async fn start_core_once_locked(state: &AppState) -> Result<CoreStatus, String> {
     // Ensure old process is stopped first without clearing caller's system proxy intent prematurely
-    let _ = stop_core_only(state).await;
+    let prev_suppress = state.suppress_exit_watcher.swap(true, Ordering::SeqCst);
+    let _ = stop_core_only_locked(state).await;
+    state.suppress_exit_watcher.store(prev_suppress, Ordering::SeqCst);
 
     let (settings, mode, active_id) = {
         let mut guard = state.inner.lock().await;
@@ -230,8 +237,8 @@ async fn start_core_once(state: &AppState) -> Result<CoreStatus, String> {
     Err(last_err)
 }
 
-pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String> {
-    match start_core_once(state).await {
+async fn start_core_internal_locked(state: &AppState) -> Result<CoreStatus, String> {
+    match start_core_once_locked(state).await {
         Ok(status) => Ok(status),
         Err(err) => {
             let (use_managed, mixed_port) = {
@@ -244,7 +251,7 @@ pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String>
             };
             if use_managed && mihomo::has_core_backup() {
                 let rollback_note = match mihomo::restore_core_backup() {
-                    Ok(()) => match start_core_once(state).await {
+                    Ok(()) => match start_core_once_locked(state).await {
                         Ok(_) => "已自动回退到旧版本内核并恢复运行".to_string(),
                         Err(e2) => {
                             let _ = sysproxy::restore_system_proxy_if_owned(mixed_port);
@@ -261,6 +268,11 @@ pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String>
             Err(err)
         }
     }
+}
+
+pub async fn start_core_internal(state: &AppState) -> Result<CoreStatus, String> {
+    let _core_guard = state.core_op_lock.lock().await;
+    start_core_internal_locked(state).await
 }
 
 async fn get_controller_creds(state: &AppState) -> Result<(String, String), String> {
@@ -399,6 +411,7 @@ pub async fn restart_core(
 
 #[tauri::command]
 pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let _core_guard = state.core_op_lock.lock().await;
     let (was_running, proxy_port, mixed_port) = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
@@ -414,7 +427,8 @@ pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result
     let (tag, exe_bytes) = mihomo::fetch_official_core_bytes(proxy_port).await?;
 
     if was_running {
-        let _ = stop_core_only(&state).await;
+        state.suppress_exit_watcher.store(true, Ordering::SeqCst);
+        let _ = stop_core_only_locked(&state).await;
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 
@@ -422,9 +436,10 @@ pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result
         Ok(v) => v,
         Err(be) => {
             if was_running {
-                if start_core_once(&state).await.is_err() {
+                if start_core_once_locked(&state).await.is_err() {
                     let _ = sysproxy::restore_system_proxy_if_owned(mixed_port);
                 }
+                state.suppress_exit_watcher.store(false, Ordering::SeqCst);
                 crate::sync_tray_menu(&app, &state).await;
             }
             return Err(format!("备份现有内核失败，已中止升级: {be}"));
@@ -436,16 +451,19 @@ pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result
             let _ = mihomo::restore_core_backup();
         }
         if was_running {
-            if start_core_once(&state).await.is_err() {
+            if start_core_once_locked(&state).await.is_err() {
                 let _ = sysproxy::restore_system_proxy_if_owned(mixed_port);
             }
+            state.suppress_exit_watcher.store(false, Ordering::SeqCst);
             crate::sync_tray_menu(&app, &state).await;
         }
         return Err(err);
     }
 
     if was_running {
-        if let Err(err) = start_core_once(&state).await {
+        let start_res = start_core_once_locked(&state).await;
+        state.suppress_exit_watcher.store(false, Ordering::SeqCst);
+        if let Err(err) = start_res {
             let started_managed = {
                 let guard = state.inner.lock().await;
                 mihomo::resolve_core_path(&guard.settings).as_deref()
@@ -453,7 +471,7 @@ pub async fn download_core(app: AppHandle, state: State<'_, AppState>) -> Result
             };
             if has_backup && started_managed {
                 let rollback_msg = match mihomo::restore_core_backup() {
-                    Ok(()) => match start_core_once(&state).await {
+                    Ok(()) => match start_core_once_locked(&state).await {
                         Ok(_) => "已自动回退并恢复旧内核运行".to_string(),
                         Err(e2) => {
                             let _ = sysproxy::restore_system_proxy_if_owned(mixed_port);
@@ -560,6 +578,7 @@ pub async fn toggle_tun_mode_internal(state: &AppState, enable: bool) -> Result<
     if enable && !system::is_elevated() {
         return Err("开启 TUN 虚拟网卡需要管理员权限，请点击「以管理员重启」".to_string());
     }
+    let _core_guard = state.core_op_lock.lock().await;
 
     let (was_running, auto_launch_on, silent_start) = {
         let mut guard = state.inner.lock().await;
@@ -581,7 +600,7 @@ pub async fn toggle_tun_mode_internal(state: &AppState, enable: bool) -> Result<
     }
 
     if was_running {
-        start_core_internal(state).await
+        start_core_internal_locked(state).await
     } else {
         let mut guard = state.inner.lock().await;
         Ok(build_status_from_inner(&mut guard))
@@ -604,6 +623,7 @@ pub async fn relaunch_as_admin(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let _core_guard = state.core_op_lock.lock().await;
     let (was_running, sysproxy_was_on, mixed_port) = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
@@ -614,8 +634,8 @@ pub async fn relaunch_as_admin(
             port,
         )
     };
-    state.exiting.store(true, Ordering::SeqCst);
-    let _ = stop_core_internal(&state).await;
+    state.suppress_exit_watcher.store(true, Ordering::SeqCst);
+    let _ = stop_core_internal_locked(&state).await;
     {
         let guard = state.inner.lock().await;
         if guard.settings.auto_restore_sysproxy {
@@ -625,16 +645,20 @@ pub async fn relaunch_as_admin(
     system::release_single_instance();
     if let Err(err) = system::relaunch_as_admin() {
         let _ = system::acquire_single_instance();
-        state.exiting.store(false, Ordering::SeqCst);
-        if was_running {
-            let _ = start_core_internal(&state).await;
-        }
-        if sysproxy_was_on {
+        state.suppress_exit_watcher.store(false, Ordering::SeqCst);
+        let restarted_ok = if was_running {
+            start_core_internal_locked(&state).await.is_ok()
+        } else {
+            false
+        };
+        if restarted_ok && sysproxy_was_on && probe_local_port_ready(mixed_port).await {
             let _ = sysproxy::enable_system_proxy(mixed_port);
         }
         crate::sync_tray_menu(&app, &state).await;
         return Err(err);
     }
+    state.exiting.store(true, Ordering::SeqCst);
+    state.schedule_notify.notify_one();
     app.exit(0);
     Ok(())
 }
@@ -892,7 +916,7 @@ pub async fn refresh_profile_internal(state: &AppState, id: &str) -> Result<Prof
     if item.url.as_deref() != Some(url.as_str()) {
         return Err("订阅链接已变更，已放弃过期刷新结果".to_string());
     }
-    if let Err(e) = profile::update_existing_profile_file(item, &content, sub_info) {
+    if let Err(e) = profile::update_existing_profile_file(item, &content, sub_info.map(Some)) {
         item.last_error = Some(e.clone());
         let _ = save_meta(&guard.meta);
         return Err(e);
@@ -1072,7 +1096,7 @@ pub async fn save_settings(
     {
         system::detect_auto_launch_mode()
     } else {
-        cur_mode
+        cur_mode.clone()
     };
     let can_upgrade_task = settings.auto_launch
         && settings.enable_tun
@@ -1089,13 +1113,18 @@ pub async fn save_settings(
         None
     };
 
-    persist_settings(&settings)?;
+    if let Err(err) = persist_settings(&settings) {
+        if new_auto_launch_mode.is_some() {
+            let _ = system::set_auto_launch(old_auto_launch, old_silent, old_tun);
+        }
+        return Err(err);
+    }
 
     let (old_settings, need_cold_restart, need_hot_reload, sysproxy_was_on) = {
         let mut guard = state.inner.lock().await;
         let prev = guard.settings.clone();
-        if let Some(m) = new_auto_launch_mode {
-            guard.auto_launch_mode = m;
+        if let Some(ref m) = new_auto_launch_mode {
+            guard.auto_launch_mode = m.clone();
         }
         refresh_child_alive(&mut guard);
         let running = guard.child.is_some();
@@ -1103,6 +1132,7 @@ pub async fn save_settings(
         let cold = running
             && (prev.mixed_port != settings.mixed_port
                 || prev.enable_tun != settings.enable_tun
+                || prev.custom_core_path != settings.custom_core_path
                 || (settings.enable_tun && prev.bypass_lan != settings.bypass_lan));
         let hot = running
             && !cold
@@ -1121,10 +1151,22 @@ pub async fn save_settings(
     };
 
     if need_cold_restart {
-        if let Err(e) = start_core_internal(&state).await {
+        let _core_guard = state.core_op_lock.lock().await;
+        if let Err(e) = start_core_internal_locked(&state).await {
+            if new_auto_launch_mode.is_some() {
+                if let Ok(restored_mode) =
+                    system::set_auto_launch(old_auto_launch, old_silent, old_tun)
+                {
+                    let mut guard = state.inner.lock().await;
+                    guard.auto_launch_mode = restored_mode;
+                }
+            }
             {
                 let mut guard = state.inner.lock().await;
                 guard.settings = old_settings.clone();
+                if new_auto_launch_mode.is_some() && guard.auto_launch_mode != cur_mode {
+                    guard.auto_launch_mode = cur_mode.clone();
+                }
                 state
                     .destroy_window_on_close
                     .store(old_settings.destroy_window_on_close, Ordering::Relaxed);
@@ -1134,7 +1176,7 @@ pub async fn save_settings(
             }
             let _ = persist_settings(&old_settings);
             let mut rollback_note = String::new();
-            if start_core_internal(&state).await.is_ok() {
+            if start_core_internal_locked(&state).await.is_ok() {
                 if sysproxy_was_on && probe_local_port_ready(old_settings.mixed_port).await {
                     let _ = sysproxy::enable_system_proxy(old_settings.mixed_port);
                 }
@@ -1169,9 +1211,21 @@ pub async fn save_settings(
         }
     } else if need_hot_reload {
         if let Err(e) = reload_core_config_internal(&state).await {
+            if new_auto_launch_mode.is_some() {
+                let _ = system::set_auto_launch(old_auto_launch, old_silent, old_tun);
+            }
             {
                 let mut guard = state.inner.lock().await;
                 guard.settings = old_settings.clone();
+                if new_auto_launch_mode.is_some() {
+                    guard.auto_launch_mode = cur_mode.clone();
+                }
+                state
+                    .destroy_window_on_close
+                    .store(old_settings.destroy_window_on_close, Ordering::Relaxed);
+                state
+                    .auto_fallback_node
+                    .store(old_settings.auto_fallback_node, Ordering::Relaxed);
             }
             let _ = persist_settings(&old_settings);
             crate::apply_theme_icons(&app, &old_settings.theme, &old_settings.icon_style);
@@ -1466,7 +1520,19 @@ pub async fn get_rules(state: State<'_, AppState>) -> Result<Vec<RuleItem>, Stri
 }
 
 #[tauri::command]
-pub async fn get_profile_content(id: String) -> Result<String, String> {
+pub async fn get_profile_content(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    if !profile::is_valid_profile_id(&id) {
+        return Err("无效的订阅配置 ID".to_string());
+    }
+    {
+        let guard = state.inner.lock().await;
+        if !guard.meta.profiles.iter().any(|p| p.id == id) {
+            return Err("配置不存在".to_string());
+        }
+    }
     profile::read_profile_content(&id)
 }
 
@@ -1596,7 +1662,7 @@ pub async fn update_profile_url(
             .find(|p| p.id == id)
             .ok_or_else(|| "配置已被删除".to_string())?;
 
-        profile::update_existing_profile_file(item, &content, sub_info)?;
+        profile::update_existing_profile_file(item, &content, Some(sub_info))?;
         item.url = Some(trimmed);
         item.source_type = "remote".to_string();
         let cloned = item.clone();
@@ -1625,7 +1691,19 @@ pub async fn update_profile_url(
 }
 
 #[tauri::command]
-pub async fn open_profile_in_folder(id: String) -> Result<(), String> {
+pub async fn open_profile_in_folder(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    if !profile::is_valid_profile_id(&id) {
+        return Err("无效的订阅配置 ID".to_string());
+    }
+    {
+        let guard = state.inner.lock().await;
+        if !guard.meta.profiles.iter().any(|p| p.id == id) {
+            return Err("配置不存在".to_string());
+        }
+    }
     let path = profile::profile_file_path(&id);
     if !path.exists() {
         return Err("配置文件不存在".to_string());
@@ -1681,43 +1759,65 @@ pub async fn install_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let (was_running, proxy_port, mixed_port) = {
+    let Ok(_upd_guard) = state.update_op_lock.try_lock() else {
+        return Err("应用升级正在进行中，请勿重复点击".to_string());
+    };
+
+    let proxy_port = {
         let mut guard = state.inner.lock().await;
         refresh_child_alive(&mut guard);
-        let running = guard.child.is_some();
-        let port = if running {
+        if guard.child.is_some() {
             guard.sub_proxy_port.or(Some(guard.settings.mixed_port))
         } else {
             None
-        };
-        (running, port, guard.settings.mixed_port)
+        }
     };
 
     // 1. Download, verify SHA-256, check writable dir, and stage new EXE before stopping anything
     let prepared = updater::prepare_portable_update(proxy_port).await?;
 
-    // 2. Stop mihomo core and explicitly restore Windows system proxy before exit
-    let _ = stop_core_only(&state).await;
+    // 2. Lock core operations, stop mihomo core and explicitly restore Windows system proxy before exit
+    let _core_guard = state.core_op_lock.lock().await;
+    let (was_running, sysproxy_was_on, mixed_port) = {
+        let mut guard = state.inner.lock().await;
+        refresh_child_alive(&mut guard);
+        let port = guard.settings.mixed_port;
+        (
+            guard.child.is_some(),
+            sysproxy::is_system_proxy_enabled(port),
+            port,
+        )
+    };
+    state.suppress_exit_watcher.store(true, Ordering::SeqCst);
+    let _ = stop_core_only_locked(&state).await;
     if let Err(err) = sysproxy::restore_system_proxy_if_owned(mixed_port) {
+        state.suppress_exit_watcher.store(false, Ordering::SeqCst);
         updater::cleanup_staged_update(&prepared);
-        if was_running {
-            let _ = start_core_internal(&state).await;
-            crate::sync_tray_menu(&app, &state).await;
+        if was_running && start_core_internal_locked(&state).await.is_ok() {
+            if sysproxy_was_on && probe_local_port_ready(mixed_port).await {
+                let _ = sysproxy::enable_system_proxy(mixed_port);
+            }
         }
+        crate::sync_tray_menu(&app, &state).await;
         return Err(format!("还原系统代理失败，已中止升级以避免断网: {err}"));
     }
 
-    // 3. Mark exiting, spawn hidden helper script, and exit gracefully
-    state.exiting.store(true, Ordering::SeqCst);
+    // 3. Spawn hidden helper script, release single instance mutex, mark exiting, and exit gracefully
     if let Err(err) = updater::spawn_portable_updater_helper(&prepared) {
-        state.exiting.store(false, Ordering::SeqCst);
+        state.suppress_exit_watcher.store(false, Ordering::SeqCst);
         updater::cleanup_staged_update(&prepared);
-        if was_running {
-            let _ = start_core_internal(&state).await;
-            crate::sync_tray_menu(&app, &state).await;
+        if was_running && start_core_internal_locked(&state).await.is_ok() {
+            if sysproxy_was_on && probe_local_port_ready(mixed_port).await {
+                let _ = sysproxy::enable_system_proxy(mixed_port);
+            }
         }
+        crate::sync_tray_menu(&app, &state).await;
         return Err(err);
     }
+
+    system::release_single_instance();
+    state.exiting.store(true, Ordering::SeqCst);
+    state.schedule_notify.notify_one();
 
     let version = prepared.version.clone();
     let app_handle = app.clone();

@@ -26,6 +26,7 @@ interface SettingsProps {
   status: CoreStatus | null;
   busy: boolean;
   onSave: (next: AppSettings) => Promise<void>;
+  onNotify: (text: string, isError?: boolean) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeIconStyle: (iconStyle: IconStyle) => void;
   isDark: boolean;
@@ -45,6 +46,7 @@ export const Settings: React.FC<SettingsProps> = ({
   status,
   busy,
   onSave,
+  onNotify,
   onChangeTheme,
   onChangeIconStyle,
   isDark,
@@ -61,6 +63,7 @@ export const Settings: React.FC<SettingsProps> = ({
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [portInput, setPortInput] = useState<string>(settings ? String(settings.mixedPort) : "8080");
   const prevSettingsRef = useRef<AppSettings | null>(settings);
+  const forceSyncOnSaveRef = useRef(false);
   const portableUrl = updateInfo?.portableDownloadUrl;
 
   useEffect(() => {
@@ -70,18 +73,47 @@ export const Settings: React.FC<SettingsProps> = ({
       setForm(null);
       return;
     }
-    if (
-      prev &&
-      prev.theme !== settings.theme &&
-      (Object.keys(settings) as (keyof AppSettings)[]).every(
-        (k) => k === "theme" || prev[k] === settings[k]
-      )
-    ) {
-      setForm((cur) => (cur ? { ...cur, theme: settings.theme } : settings));
-      return;
-    }
-    setForm(settings);
-    setPortInput(String(settings.mixedPort));
+
+    const forceSync = forceSyncOnSaveRef.current;
+    forceSyncOnSaveRef.current = false;
+
+    setForm((cur) => {
+      if (!cur || forceSync) {
+        setPortInput(String(settings.mixedPort));
+        return settings;
+      }
+
+      if (
+        prev &&
+        (Object.keys(settings) as (keyof AppSettings)[]).every(
+          (k) => k === "theme" || k === "iconStyle" || prev[k] === settings[k]
+        )
+      ) {
+        return {
+          ...cur,
+          theme: settings.theme,
+          iconStyle: settings.iconStyle,
+        };
+      }
+
+      const isDirty =
+        portInput !== String(prev?.mixedPort ?? cur.mixedPort) ||
+        (Object.keys(cur) as (keyof AppSettings)[]).some(
+          (k) => k !== "theme" && k !== "iconStyle" && cur[k] !== (prev?.[k] ?? settings[k])
+        );
+      if (isDirty) {
+        // Keep user's unsaved form edits on background refresh, only syncing theme/icon/TUN if changed externally
+        return {
+          ...cur,
+          theme: settings.theme,
+          iconStyle: settings.iconStyle,
+          enableTun: prev && prev.enableTun !== settings.enableTun ? settings.enableTun : cur.enableTun,
+        };
+      }
+
+      setPortInput(String(settings.mixedPort));
+      return settings;
+    });
   }, [settings]);
 
   if (!form) {
@@ -581,16 +613,19 @@ export const Settings: React.FC<SettingsProps> = ({
             disabled={busy}
             onClick={() => {
               const parsed = Number(portInput);
-              const validPort =
-                portInput.trim() !== "" &&
-                Number.isInteger(parsed) &&
-                parsed >= 1024 &&
-                parsed <= 65535
-                  ? parsed
-                  : 8080;
-              const nextForm = { ...form, mixedPort: validPort };
-              setPortInput(String(validPort));
+              if (
+                portInput.trim() === "" ||
+                !Number.isInteger(parsed) ||
+                parsed < 1024 ||
+                parsed > 65535
+              ) {
+                onNotify("本地混合代理端口必须在 1024 ~ 65535 之间", true);
+                return;
+              }
+              const nextForm = { ...form, mixedPort: parsed };
+              setPortInput(String(parsed));
               setForm(nextForm);
+              forceSyncOnSaveRef.current = true;
               void onSave(nextForm);
             }}
             className="swift-btn-prominent inline-flex items-center gap-1.5 px-5 py-2 rounded-[9px] text-[12px] font-semibold disabled:opacity-50 cursor-pointer"

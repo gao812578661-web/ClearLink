@@ -159,6 +159,12 @@ pub fn build_runtime_yaml(
             "bind-address",
             serde_yaml::Value::String("127.0.0.1".to_string()),
         );
+    } else {
+        set_yaml_key(
+            map,
+            "bind-address",
+            serde_yaml::Value::String("*".to_string()),
+        );
     }
     set_yaml_key(
         map,
@@ -634,6 +640,14 @@ struct GithubReleaseAsset {
     digest: Option<String>,
 }
 
+pub(crate) fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 pub(crate) fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -772,12 +786,13 @@ async fn fallback_resolve_via_github_releases(
                 if let Ok(html) = resp.text().await {
                     for asset_name in &preferred_names {
                         if let Some(pos) = html.find(asset_name.as_str()) {
-                            let window_end = (pos + 1200).min(html.len());
+                            let window_end = floor_char_boundary(&html, pos.saturating_add(1200));
                             let slice = &html[pos..window_end];
                             if let Some(sha_pos) = slice.find("sha256:") {
                                 let hex_start = sha_pos + 7;
-                                if hex_start + 64 <= slice.len() {
-                                    let candidate = &slice[hex_start..hex_start + 64];
+                                let hex_end = hex_start + 64;
+                                if hex_end <= slice.len() && slice.is_char_boundary(hex_end) {
+                                    let candidate = &slice[hex_start..hex_end];
                                     if is_valid_sha256_hex(candidate) {
                                         let dl_url = format!(
                                             "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
@@ -1175,5 +1190,24 @@ mod tests {
         let doc_true: serde_yaml::Value = serde_yaml::from_str(&out_true).unwrap();
         assert_eq!(doc_true["dns"]["use-system-hosts"].as_bool(), Some(true));
         assert_eq!(doc_true["dns"]["use-hosts"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_allow_lan_overrides_bind_address() {
+        let base_yaml = "bind-address: 127.0.0.1\nproxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\n";
+        let mut settings = AppSettings::default();
+        settings.allow_lan = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(doc["bind-address"].as_str(), Some("*"));
     }
 }

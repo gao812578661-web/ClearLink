@@ -71,31 +71,31 @@ fn normalize_version_display(raw: &str) -> String {
 }
 
 fn pick_portable_asset(assets: &[GithubReleaseAsset]) -> Option<(&str, &str)> {
-    assets
-        .iter()
-        .find(|a| {
-            let low = a.name.to_ascii_lowercase();
-            low.contains("portable") && low.ends_with(".zip")
-        })
-        .or_else(|| {
-            assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
-        })
-        .or_else(|| {
-            assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        })
+    pick_zip_portable_asset(assets)
         .map(|a| (a.name.as_str(), a.browser_download_url.as_str()))
 }
 
 pub fn is_allowed_official_url(url: &str) -> bool {
     let trimmed = url.trim();
-    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'') {
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+    {
         return false;
     }
-    trimmed == RELEASES_PAGE || trimmed.starts_with(&format!("{RELEASES_PAGE}/"))
+    let low = trimmed.to_ascii_lowercase();
+    if trimmed.contains("..") || low.contains("%2e") {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+        return false;
+    }
+    let base_path = format!("/{REPO_OWNER}/{REPO_NAME}/releases");
+    let path = parsed.path();
+    path == base_path || path.starts_with(&format!("{base_path}/"))
 }
 
 fn build_update_info_from_release(current: &str, rel: &GithubRelease) -> AppUpdateInfo {
@@ -151,16 +151,25 @@ pub fn parse_portable_asset_from_expanded_html(
             continue;
         }
 
-        let win_end = (link_start + 1800).min(html.len());
+        let next_link_end = html[search_from..]
+            .find(&prefix)
+            .map(|rel| search_from + rel)
+            .unwrap_or(html.len());
+        let raw_win_end = link_start.saturating_add(1800).min(next_link_end);
+        let win_end = crate::core::mihomo::floor_char_boundary(html, raw_win_end);
+        if win_end <= link_start {
+            continue;
+        }
         let slice = &html[link_start..win_end];
         let Some(sha_pos) = slice.find("sha256:") else {
             continue;
         };
         let hex_start = sha_pos + 7;
-        if hex_start + 64 > slice.len() {
+        let hex_end = hex_start + 64;
+        if hex_end > slice.len() || !slice.is_char_boundary(hex_end) {
             continue;
         }
-        let candidate_hex = &slice[hex_start..hex_start + 64];
+        let candidate_hex = &slice[hex_start..hex_end];
         if !is_valid_sha256_hex(candidate_hex) {
             continue;
         }
@@ -470,7 +479,8 @@ fn build_official_clients(
 ) -> Result<Vec<reqwest::Client>, String> {
     let direct_client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(180))
         .user_agent(format!("ClearLink/{current}"))
         .build()
         .map_err(|e| e.to_string())?;
@@ -481,7 +491,8 @@ fn build_official_clients(
             .and_then(|proxy| {
                 reqwest::Client::builder()
                     .proxy(proxy)
-                    .timeout(std::time::Duration::from_secs(60))
+                    .connect_timeout(std::time::Duration::from_secs(15))
+                    .timeout(std::time::Duration::from_secs(180))
                     .user_agent(format!("ClearLink/{current}"))
                     .build()
                     .ok()
@@ -703,6 +714,11 @@ async fn resolve_latest_portable_release(
                                     sha,
                                 ));
                             }
+                            if let Ok(resolved) =
+                                resolve_portable_via_expanded_assets(clients, current).await
+                            {
+                                return Ok(resolved);
+                            }
                             return Err(format!(
                                 "官方 Release {} 资产 {} 缺少 SHA-256 摘要，已拒绝自动升级",
                                 rel.tag_name, asset.name
@@ -746,6 +762,11 @@ async fn resolve_latest_portable_release(
                     let Some(sha) =
                         resolve_sha256_from_release_assets(clients, rel, asset).await
                     else {
+                        if let Ok(resolved) =
+                            resolve_portable_via_expanded_assets(clients, current).await
+                        {
+                            return Ok(resolved);
+                        }
                         return Err(format!(
                             "官方 Release {} 资产 {} 缺少 SHA-256 摘要，已拒绝自动升级",
                             rel.tag_name, asset.name
@@ -848,15 +869,40 @@ pub fn mark_startup_healthy_and_cleanup() {
     if let Ok(exe) = std::env::current_exe() {
         if let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str())) {
             let bak = dir.join(format!("{name}.bak"));
-            if bak.exists() {
-                let _ = fs::remove_file(bak);
+            if let Ok(meta) = fs::metadata(&bak) {
+                if let Ok(modified) = meta.modified() {
+                    if modified.elapsed().unwrap_or_default() > std::time::Duration::from_secs(120)
+                    {
+                        let _ = fs::remove_file(&bak);
+                    }
+                }
             }
             let staged = dir.join(format!("{name}.new"));
-            if staged.exists() {
-                let _ = fs::remove_file(staged);
+            if let Ok(meta) = fs::metadata(&staged) {
+                if let Ok(modified) = meta.modified() {
+                    if modified.elapsed().unwrap_or_default() > std::time::Duration::from_secs(120)
+                    {
+                        let _ = fs::remove_file(&staged);
+                    }
+                }
             }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn powershell_bin() -> PathBuf {
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let p = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("powershell.exe")
 }
 
 pub fn spawn_portable_updater_helper(prepared: &PreparedPortableUpdate) -> Result<(), String> {
@@ -895,9 +941,7 @@ try {
         Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
     }
 
-    if (-not (Test-Path -LiteralPath $backup)) {
-        Copy-Item -LiteralPath $target -Destination $backup -Force
-    }
+    Copy-Item -LiteralPath $target -Destination $backup -Force
 
     $replaced = $false
     for ($i = 0; $i -lt 15; $i++) {
@@ -917,28 +961,59 @@ try {
         exit 1
     }
 
-    $proc = Start-Process -FilePath $target -WorkingDirectory $workDir -PassThru
+    $proc = $null
     $healthy = $false
-    $startDeadline = (Get-Date).AddSeconds(12)
-    while ((Get-Date) -lt $startDeadline) {
-        if (Test-Path -LiteralPath $marker) {
-            if (-not $proc.HasExited) {
-                $healthy = $true
-                break
+    try {
+        $proc = Start-Process -FilePath $target -WorkingDirectory $workDir -PassThru
+        $startDeadline = (Get-Date).AddSeconds(12)
+        while ((Get-Date) -lt $startDeadline) {
+            if (Test-Path -LiteralPath $marker) {
+                if ($proc -and -not $proc.HasExited) {
+                    $healthy = $true
+                    break
+                }
             }
+            if ($proc -and $proc.HasExited) { break }
+            Start-Sleep -Milliseconds 250
         }
-        if ($proc.HasExited) { break }
-        Start-Sleep -Milliseconds 250
+    } catch {
+        $healthy = $false
     }
 
-    if (-not $healthy) {
-        if (-not $proc.HasExited) {
+    if ($healthy) {
+        if (Test-Path -LiteralPath $backup) {
+            Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath $staged) {
+            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath $marker) {
+            Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        if ($proc -and -not $proc.HasExited) {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 300
+            $killDeadline = (Get-Date).AddSeconds(5)
+            while ((Get-Date) -lt $killDeadline) {
+                if ($proc.HasExited -or -not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 150
+            }
         }
         if (Test-Path -LiteralPath $backup) {
-            Copy-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue
-            Start-Process -FilePath $target -WorkingDirectory $workDir | Out-Null
+            $restored = $false
+            for ($j = 0; $j -lt 15; $j++) {
+                try {
+                    Copy-Item -LiteralPath $backup -Destination $target -Force
+                    $restored = $true
+                    break
+                } catch {
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+            if ($restored) {
+                Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+                Start-Process -FilePath $target -WorkingDirectory $workDir | Out-Null
+            }
         }
         exit 1
     }
@@ -950,7 +1025,7 @@ try {
         fs::write(&script_path, script_body.as_bytes())
             .map_err(|e| format!("创建更新辅助脚本失败: {e}"))?;
 
-        let mut cmd = Command::new("powershell.exe");
+        let mut cmd = Command::new(powershell_bin());
         cmd.args([
             "-NoProfile",
             "-NonInteractive",
@@ -1031,6 +1106,12 @@ mod tests {
         assert!(!is_allowed_official_url(
             "https://github.com/gao812578661-web/ClearLink/releases/tag/v1.0.0\"evil"
         ));
+        assert!(!is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink/releases/../../../other/repo"
+        ));
+        assert!(!is_allowed_official_url(
+            "https://github.com/gao812578661-web/ClearLink/releases/%2e%2e/other"
+        ));
     }
 
     #[test]
@@ -1077,6 +1158,19 @@ mod tests {
         assert_eq!(
             hex,
             "a57e4acaf52c22851b2af4fbee7d7f9b0a675f5423e8aa46b30c06c510013493"
+        );
+
+        let multibyte = "中文".repeat(600);
+        let html_no_cross = format!(
+            r#"<a href="/gao812578661-web/ClearLink/releases/download/v1.0.0/first.zip"></a>{multibyte}
+               <a href="/gao812578661-web/ClearLink/releases/download/v1.0.0/ClearLink-v1.0.0-windows-x64-portable.zip"></a>
+               <span>sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span>"#
+        );
+        let (n2, _, h2) = parse_portable_asset_from_expanded_html(&html_no_cross, "v1.0.0").unwrap();
+        assert_eq!(n2, "ClearLink-v1.0.0-windows-x64-portable.zip");
+        assert_eq!(
+            h2,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         );
     }
 

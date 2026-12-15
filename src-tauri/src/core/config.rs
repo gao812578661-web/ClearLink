@@ -100,20 +100,31 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
         let mut dst_wide: Vec<u16> = path.as_os_str().encode_wide().collect();
         dst_wide.push(0);
 
-        let ok = unsafe {
-            MoveFileExW(
-                src_wide.as_ptr(),
-                dst_wide.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
-            Err(format!(
-                "原子替换文件失败: {}",
-                std::io::Error::last_os_error()
-            ))
-        } else {
-            Ok(())
+        let mut last_err = None;
+        for attempt in 0..6u64 {
+            let ok = unsafe {
+                MoveFileExW(
+                    src_wide.as_ptr(),
+                    dst_wide.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if ok != 0 {
+                last_err = None;
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            let raw = err.raw_os_error().unwrap_or(0);
+            last_err = Some(err);
+            if (raw == 5 || raw == 32) && attempt < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1)));
+                continue;
+            }
+            break;
+        }
+        match last_err {
+            None => Ok(()),
+            Some(err) => Err(format!("原子替换文件失败: {err}")),
         }
     };
 
@@ -128,12 +139,22 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn read_json_with_retry<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    for attempt in 0..3u8 {
+        match fs::read_to_string(path) {
+            Ok(s) => return serde_json::from_str(&s).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return T::default(),
+            Err(_) if attempt < 2 => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => return T::default(),
+        }
+    }
+    T::default()
+}
+
 pub fn load_settings() -> AppSettings {
-    let p = settings_path();
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    read_json_with_retry(&settings_path())
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
@@ -143,10 +164,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
 }
 
 pub fn load_meta() -> PersistedMeta {
-    fs::read_to_string(meta_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    read_json_with_retry(&meta_path())
 }
 
 pub fn save_meta(meta: &PersistedMeta) -> Result<(), String> {
@@ -156,10 +174,7 @@ pub fn save_meta(meta: &PersistedMeta) -> Result<(), String> {
 }
 
 pub fn load_purity_history() -> Vec<PurityReport> {
-    fs::read_to_string(purity_history_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    read_json_with_retry(&purity_history_path())
 }
 
 pub fn save_purity_history(reports: &[PurityReport]) -> Result<(), String> {
@@ -178,10 +193,7 @@ pub fn clear_purity_history() -> Result<(), String> {
 }
 
 pub fn load_sysproxy_backup() -> SysProxyBackup {
-    fs::read_to_string(sysproxy_backup_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    read_json_with_retry(&sysproxy_backup_path())
 }
 
 pub fn save_sysproxy_backup(backup: &SysProxyBackup) -> Result<(), String> {

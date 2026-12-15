@@ -55,7 +55,10 @@ pub fn parse_subscription_userinfo(header_val: &str) -> Option<SubscriptionInfo>
             }
             "expire" => {
                 if num > 0 {
-                    expire = Some(num as i64);
+                    if let Ok(exp) = i64::try_from(num) {
+                        expire = Some(exp);
+                        has_any = true;
+                    }
                 }
             }
             _ => {}
@@ -72,6 +75,14 @@ pub fn parse_subscription_userinfo(header_val: &str) -> Option<SubscriptionInfo>
     } else {
         None
     }
+}
+
+pub fn is_valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 pub fn profile_file_path(id: &str) -> PathBuf {
@@ -276,8 +287,11 @@ pub fn save_new_profile(
 pub fn update_existing_profile_file(
     item: &mut ProfileItem,
     yaml_content: &str,
-    subscription_info: Option<SubscriptionInfo>,
+    subscription_info: Option<Option<SubscriptionInfo>>,
 ) -> Result<(), String> {
+    if !is_valid_profile_id(&item.id) {
+        return Err("无效的订阅配置 ID".to_string());
+    }
     let (node_count, rule_count) = validate_clash_yaml(yaml_content)?;
     let path = profile_file_path(&item.id);
     atomic_write_bytes(&path, yaml_content.as_bytes())?;
@@ -286,8 +300,8 @@ pub fn update_existing_profile_file(
     item.file_size = yaml_content.len() as u64;
     item.updated_at = Utc::now().to_rfc3339();
     item.last_error = None;
-    if subscription_info.is_some() {
-        item.subscription_info = subscription_info;
+    if let Some(next_sub_info) = subscription_info {
+        item.subscription_info = next_sub_info;
     }
     Ok(())
 }
@@ -300,15 +314,40 @@ pub fn count_rules_for_profile(id: &str) -> usize {
 }
 
 pub fn read_profile_content(id: &str) -> Result<String, String> {
+    if !is_valid_profile_id(id) {
+        return Err("无效的订阅配置 ID".to_string());
+    }
     let path = profile_file_path(id);
     fs::read_to_string(&path).map_err(|e| format!("读取订阅配置文件失败: {e}"))
 }
 
 pub fn delete_profile_file(id: &str) {
+    if !is_valid_profile_id(id) {
+        return;
+    }
     let path = profile_file_path(id);
     if path.exists() {
         let _ = fs::remove_file(path);
     }
+}
+
+fn split_rule_top_level(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(line[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(line[start..].trim());
+    parts
 }
 
 pub fn parse_rules_from_yaml(yaml_content: &str) -> Vec<RuleItem> {
@@ -325,18 +364,30 @@ pub fn parse_rules_from_yaml(yaml_content: &str) -> Vec<RuleItem> {
     seq.iter()
         .filter_map(|v| v.as_str())
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+            let parts = split_rule_top_level(line);
             if parts.len() == 2 {
                 Some(RuleItem {
                     rule_type: parts[0].to_string(),
                     payload: String::new(),
                     proxy: parts[1].to_string(),
                 })
-            } else if parts.len() >= 3 {
+            } else if parts.len() == 3 {
                 Some(RuleItem {
                     rule_type: parts[0].to_string(),
                     payload: parts[1].to_string(),
                     proxy: parts[2].to_string(),
+                })
+            } else if parts.len() >= 4 {
+                let last = parts[parts.len() - 1];
+                let proxy_idx = if last.eq_ignore_ascii_case("no-resolve") {
+                    parts.len() - 2
+                } else {
+                    parts.len() - 1
+                };
+                Some(RuleItem {
+                    rule_type: parts[0].to_string(),
+                    payload: parts[1..proxy_idx].join(","),
+                    proxy: parts[proxy_idx].to_string(),
                 })
             } else {
                 None
@@ -360,4 +411,37 @@ rules:
   - GEOIP,LAN,DIRECT
   - MATCH,节点选择
 "#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_valid_profile_id() {
+        assert!(is_valid_profile_id("a1b2c3d4_e5-f6"));
+        assert!(!is_valid_profile_id(""));
+        assert!(!is_valid_profile_id("../runtime"));
+        assert!(!is_valid_profile_id("foo/bar"));
+        assert!(!is_valid_profile_id("foo\\bar"));
+    }
+
+    #[test]
+    fn test_parse_subscription_userinfo_expire_only() {
+        let info = parse_subscription_userinfo("expire=1893456000").unwrap();
+        assert_eq!(info.expire, Some(1893456000));
+        assert_eq!(info.total, 0);
+    }
+
+    #[test]
+    fn test_parse_rules_compound_and() {
+        let yaml = "rules:\n  - AND,((DOMAIN,a.com),(NETWORK,tcp)),PROXY,no-resolve\n  - MATCH,DIRECT\n";
+        let rules = parse_rules_from_yaml(yaml);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].rule_type, "AND");
+        assert_eq!(rules[0].payload, "((DOMAIN,a.com),(NETWORK,tcp))");
+        assert_eq!(rules[0].proxy, "PROXY");
+        assert_eq!(rules[1].rule_type, "MATCH");
+        assert_eq!(rules[1].proxy, "DIRECT");
+    }
 }

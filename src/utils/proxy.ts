@@ -224,7 +224,7 @@ export function getGoogleCandidateNodes(
     if (isInfoOrMetaNode(name, node?.nodeType)) continue;
     const region = detectNodeRegion(name);
     if (region.restricted) continue;
-    if (regionPref === "us" && region.code === "US") {
+    if (region.code === "US") {
       usNodes.push(name);
     } else {
       otherNodes.push(name);

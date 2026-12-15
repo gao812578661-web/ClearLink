@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   GitBranch,
   Pause,
@@ -315,7 +315,7 @@ export const AppChains: React.FC<AppChainsProps> = ({
 
   // Compute highlighted pathIds and nodeKeys when hovering/selecting a node
   const highlight = useMemo(() => {
-    if (!focusNodeKey) return null;
+    if (!focusNodeKey || !graph.nodeLookup.has(focusNodeKey)) return null;
     const matchedQuads = graph.quads.filter(
       (q) =>
         q.appKey === focusNodeKey ||
@@ -332,7 +332,16 @@ export const AppChains: React.FC<AppChainsProps> = ({
       nodeKeys.add(q.targetKey);
     }
     return { matchedQuads, quadIds, nodeKeys };
-  }, [focusNodeKey, graph.quads]);
+  }, [focusNodeKey, graph.quads, graph.nodeLookup]);
+
+  useEffect(() => {
+    if (hoveredNodeKey && !graph.nodeLookup.has(hoveredNodeKey)) {
+      setHoveredNodeKey(null);
+    }
+    if (selectedNodeKey && !graph.nodeLookup.has(selectedNodeKey)) {
+      setSelectedNodeKey(null);
+    }
+  }, [hoveredNodeKey, selectedNodeKey, graph.nodeLookup]);
 
   const selectedNode = selectedNodeKey ? graph.nodeLookup.get(selectedNodeKey) ?? null : null;
   const selectedQuads = useMemo(() => {
@@ -359,13 +368,20 @@ export const AppChains: React.FC<AppChainsProps> = ({
   const handleCloseSelected = async () => {
     if (!selectedNode) return;
     if (selectedNode.col === "app" && selectedNode.name !== "其他应用") {
-      await onCloseProcess(selectedNode.name);
-      setSelectedNodeKey(null);
+      try {
+        await onCloseProcess(selectedNode.name);
+      } finally {
+        setSelectedNodeKey(null);
+      }
       return;
     }
     const ids = Array.from(new Set(selectedQuads.flatMap((q) => q.connIds)));
     for (const id of ids.slice(0, 40)) {
-      await onCloseConnection(id);
+      try {
+        await onCloseConnection(id);
+      } catch {
+        // ignore connections that already closed
+      }
     }
     setSelectedNodeKey(null);
   };

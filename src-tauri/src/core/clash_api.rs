@@ -137,18 +137,13 @@ pub async fn select_proxy(
     Ok(())
 }
 
-pub async fn test_proxy_delay(
+async fn test_proxy_delay_with_client(
+    client: &reqwest::Client,
     addr: &str,
     secret: &str,
     node: &str,
     timeout_ms: u64,
 ) -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_millis(timeout_ms + 1500))
-        .build()
-        .map_err(|e| e.to_string())?;
-
     let encoded = urlencoding_component(node);
     let url = format!(
         "http://{addr}/proxies/{encoded}/delay?timeout={timeout_ms}&url=http%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
@@ -159,14 +154,39 @@ pub async fn test_proxy_delay(
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
-        .map_err(|_| "测速请求超时".to_string())?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                "测速请求超时".to_string()
+            } else {
+                format!("测速请求失败: {e}")
+            }
+        })?;
 
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        || resp.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(format!("内核控制接口鉴权失败 (HTTP {})", resp.status()));
+    }
     if !resp.status().is_success() {
         return Ok(0);
     }
 
     let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(val.get("delay").and_then(|d| d.as_u64()).unwrap_or(0))
+}
+
+pub async fn test_proxy_delay(
+    addr: &str,
+    secret: &str,
+    node: &str,
+    timeout_ms: u64,
+) -> Result<u64, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(timeout_ms.saturating_add(1500)))
+        .build()
+        .map_err(|e| e.to_string())?;
+    test_proxy_delay_with_client(&client, addr, secret, node, timeout_ms).await
 }
 
 pub async fn test_group_delays(
@@ -182,6 +202,12 @@ pub async fn test_group_delays(
         .find(|g| g.name == group)
         .ok_or_else(|| format!("未找到策略组: {group}"))?;
 
+    let shared_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(timeout_ms.saturating_add(1500)))
+        .build()
+        .map_err(|e| e.to_string())?;
+
     let sem = Arc::new(Semaphore::new(8));
     let mut handles = Vec::new();
 
@@ -190,11 +216,12 @@ pub async fn test_group_delays(
             continue;
         }
         let permit = sem.clone();
+        let c = shared_client.clone();
         let addr_s = addr.to_string();
         let sec_s = secret.to_string();
         handles.push(tokio::spawn(async move {
             let _guard = permit.acquire_owned().await.ok();
-            let d = test_proxy_delay(&addr_s, &sec_s, &node_name, timeout_ms)
+            let d = test_proxy_delay_with_client(&c, &addr_s, &sec_s, &node_name, timeout_ms)
                 .await
                 .unwrap_or(0);
             (node_name, d)
@@ -226,26 +253,41 @@ pub async fn set_mode(addr: &str, secret: &str, mode: &ProxyMode) -> Result<(), 
     Ok(())
 }
 
-pub async fn close_connection(addr: &str, secret: &str, id: &str) -> Result<(), String> {
-    let client = build_client()?;
+async fn close_connection_with_client(
+    client: &reqwest::Client,
+    addr: &str,
+    secret: &str,
+    id: &str,
+) -> Result<(), String> {
     let encoded = urlencoding_component(id);
-    client
+    let resp = client
         .delete(format!("http://{addr}/connections/{encoded}"))
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
         .map_err(|e| format!("关闭连接失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("关闭连接失败: HTTP {}", resp.status()));
+    }
     Ok(())
+}
+
+pub async fn close_connection(addr: &str, secret: &str, id: &str) -> Result<(), String> {
+    let client = build_client()?;
+    close_connection_with_client(&client, addr, secret, id).await
 }
 
 pub async fn close_all_connections(addr: &str, secret: &str) -> Result<(), String> {
     let client = build_client()?;
-    client
+    let resp = client
         .delete(format!("http://{addr}/connections"))
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
         .map_err(|e| format!("清空连接失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("清空连接失败: HTTP {}", resp.status()));
+    }
     Ok(())
 }
 
@@ -255,12 +297,16 @@ pub async fn close_process_connections(
     process_name: &str,
 ) -> Result<usize, String> {
     let client = build_client()?;
-    let resp: serde_json::Value = client
+    let http_resp = client
         .get(format!("http://{addr}/connections"))
         .header("Authorization", format!("Bearer {secret}"))
         .send()
         .await
-        .map_err(|e| format!("读取活跃连接失败: {e}"))?
+        .map_err(|e| format!("读取活跃连接失败: {e}"))?;
+    if !http_resp.status().is_success() {
+        return Err(format!("读取活跃连接失败: HTTP {}", http_resp.status()));
+    }
+    let resp: serde_json::Value = http_resp
         .json()
         .await
         .map_err(|e| format!("解析连接响应失败: {e}"))?;
@@ -285,7 +331,10 @@ pub async fn close_process_connections(
         };
         if normalized == process_name {
             if let Some(id) = c.get("id").and_then(|i| i.as_str()) {
-                if close_connection(addr, secret, id).await.is_ok() {
+                if close_connection_with_client(&client, addr, secret, id)
+                    .await
+                    .is_ok()
+                {
                     closed += 1;
                 }
             }
@@ -420,7 +469,7 @@ pub async fn probe_google_nodes(
 ) -> Result<Vec<GoogleNodeProbe>, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(std::time::Duration::from_millis(timeout_ms + 1500))
+        .timeout(std::time::Duration::from_millis(timeout_ms.saturating_add(1500)))
         .build()
         .map_err(|e| e.to_string())?;
 
