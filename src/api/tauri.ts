@@ -69,7 +69,7 @@ export const api = {
     invoke<number>("test_proxy_delay", { node, timeoutMs }),
   testGroupDelays: (group: string, timeoutMs = 4500) =>
     invoke<Record<string, number>>("test_group_delays", { group, timeoutMs }),
-  probeGoogleFriendlyNodes: (nodes: string[], timeoutMs = 4500) =>
+  probeGoogleFriendlyNodes: (nodes: string[], timeoutMs = 6500) =>
     invoke<GoogleNodeProbe[]>("probe_google_friendly_nodes", { nodes, timeoutMs }),
 
   closeConnection: (id: string) => invoke<void>("close_connection", { id }),

@@ -821,7 +821,7 @@ pub async fn probe_google_friendly_nodes(
     timeout_ms: Option<u64>,
 ) -> Result<Vec<GoogleNodeProbe>, String> {
     let (addr, secret) = get_controller_creds(&state).await?;
-    clash_api::probe_google_nodes(&addr, &secret, nodes, timeout_ms.unwrap_or(4500)).await
+    clash_api::probe_google_nodes(&addr, &secret, nodes, timeout_ms.unwrap_or(6500)).await
 }
 
 #[tauri::command]
