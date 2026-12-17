@@ -347,6 +347,47 @@ asn: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.m
         }
     }
 
+    if settings.bypass_lan {
+        const LAN_DIRECT_RULES: &[&str] = &[
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+            "IP-CIDR6,::1/128,DIRECT,no-resolve",
+            "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+            "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+        ];
+
+        let existing_rules = map
+            .get(&serde_yaml::Value::String("rules".to_string()))
+            .and_then(|v| v.as_sequence())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut merged_rules: Vec<serde_yaml::Value> =
+            Vec::with_capacity(LAN_DIRECT_RULES.len() + existing_rules.len());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for &rule in LAN_DIRECT_RULES {
+            let key = rule.to_ascii_uppercase();
+            if seen.insert(key) {
+                merged_rules.push(serde_yaml::Value::String(rule.to_string()));
+            }
+        }
+        for entry in existing_rules {
+            if let Some(s) = entry.as_str() {
+                let key = s.trim().to_ascii_uppercase();
+                if seen.contains(&key) {
+                    continue;
+                }
+            }
+            merged_rules.push(entry);
+        }
+        set_yaml_key(map, "rules", serde_yaml::Value::Sequence(merged_rules));
+    }
+
     serde_yaml::to_string(&doc).map_err(|e| format!("序列化运行时配置失败: {e}"))
 }
 
@@ -1189,6 +1230,62 @@ mod tests {
         .unwrap();
         let doc_no: serde_yaml::Value = serde_yaml::from_str(&out_no_bypass).unwrap();
         assert!(doc_no["tun"]["route-exclude-address"].is_null());
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_bypass_lan_direct_rules() {
+        let base_yaml = "proxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\nrules:\n  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n  - DOMAIN-SUFFIX,google.com,PROXY\n  - MATCH,PROXY\n";
+        let mut settings = AppSettings::default();
+        settings.bypass_lan = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let rules: Vec<&str> = doc["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(rules.contains(&"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"));
+        assert!(rules.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
+        assert!(rules.contains(&"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"));
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|&&r| r == "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+                .count(),
+            1
+        );
+        assert_eq!(rules[rules.len() - 2], "DOMAIN-SUFFIX,google.com,PROXY");
+        assert_eq!(rules[rules.len() - 1], "MATCH,PROXY");
+
+        settings.bypass_lan = false;
+        let out_no = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc_no: serde_yaml::Value = serde_yaml::from_str(&out_no).unwrap();
+        let rules_no: Vec<&str> = doc_no["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(!rules_no.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
     }
 
     #[test]

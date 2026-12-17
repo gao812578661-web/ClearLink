@@ -199,8 +199,8 @@ export const Settings: React.FC<SettingsProps> = ({
         },
         {
           key: "bypassLan",
-          title: "TUN 绕过局域网与内网网段（推荐）",
-          desc: "排除 10/172.16/192.168、Tailscale 及组播段，防止 TUN 劫持本地 SSH/UDP 工业设备通信",
+          title: "绕过局域网与内网网段（推荐）",
+          desc: "分流规则置顶 10/172.16/192.168/127/100.64 等私网直连（DIRECT），并在 TUN 模式下排除这些网段，防止内网 Web/SSH/UDP 被代理拦截",
         },
         {
           key: "autoCloseConnection",

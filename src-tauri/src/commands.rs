@@ -1255,7 +1255,8 @@ pub async fn save_settings(
             && (prev.enable_doh_fakeip != settings.enable_doh_fakeip
                 || prev.disable_disk_logs != settings.disable_disk_logs
                 || prev.allow_lan != settings.allow_lan
-                || prev.use_system_hosts != settings.use_system_hosts);
+                || prev.use_system_hosts != settings.use_system_hosts
+                || prev.bypass_lan != settings.bypass_lan);
         guard.settings = settings.clone();
         state
             .destroy_window_on_close
