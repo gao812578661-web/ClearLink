@@ -165,6 +165,8 @@ fn build_proxy_client(core_running: bool, mixed_port: u16) -> Result<reqwest::Cl
         let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{mixed_port}"))
             .map_err(|e| format!("构造本地代理通道失败: {e}"))?;
         builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
     }
     builder.build().map_err(|e| e.to_string())
 }
@@ -187,12 +189,34 @@ async fn query_ipapi_is(client: &reqwest::Client) -> PuritySourceResult {
     let Ok(r) = resp else {
         return make_empty_source(provider, "error", latency_ms, None, "网络请求超时或失败");
     };
+    let status_code = r.status();
+    if !status_code.is_success() {
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            None,
+            &format!("HTTP {status_code}"),
+        );
+    }
 
     let Ok(v) = r.json::<serde_json::Value>().await else {
         return make_empty_source(provider, "error", latency_ms, None, "JSON 解析失败");
     };
+    let ip_val = v
+        .get("ip")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if v.get("error").is_some() || ip_val.is_none() {
+        let msg = v
+            .get("error")
+            .and_then(|x| x.as_str())
+            .unwrap_or("返回无效数据或触发限流");
+        return make_empty_source(provider, "error", latency_ms, None, msg);
+    }
 
-    let ip = v.get("ip").and_then(|x| x.as_str()).map(String::from);
+    let ip = ip_val.map(String::from);
     let country = v
         .get("location")
         .and_then(|l| l.get("country"))
@@ -274,10 +298,33 @@ async fn query_ipinfo(client: &reqwest::Client) -> PuritySourceResult {
     let Ok(r) = resp else {
         return make_empty_source(provider, "error", latency_ms, None, "请求失败或超时");
     };
+    let status_code = r.status();
+    if !status_code.is_success() {
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            None,
+            &format!("HTTP {status_code}"),
+        );
+    }
 
     let Ok(v) = r.json::<serde_json::Value>().await else {
         return make_empty_source(provider, "error", latency_ms, None, "JSON 解析失败");
     };
+    let ip_val = v
+        .get("ip")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if v.get("error").is_some() || ip_val.is_none() {
+        let msg = v
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(|x| x.as_str())
+            .unwrap_or("返回无效数据或触发限流");
+        return make_empty_source(provider, "error", latency_ms, None, msg);
+    }
 
     let org = v.get("org").and_then(|x| x.as_str()).unwrap_or("");
     let mut parts = org.splitn(2, ' ');
@@ -326,10 +373,27 @@ async fn query_ip_api_com(client: &reqwest::Client) -> PuritySourceResult {
     let Ok(r) = resp else {
         return make_empty_source(provider, "error", latency_ms, None, "请求失败或限流");
     };
+    let status_code = r.status();
+    if !status_code.is_success() {
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            None,
+            &format!("HTTP {status_code}"),
+        );
+    }
 
     let Ok(v) = r.json::<serde_json::Value>().await else {
         return make_empty_source(provider, "error", latency_ms, None, "JSON 解析失败");
     };
+    if v.get("status").and_then(|x| x.as_str()) != Some("success") {
+        let msg = v
+            .get("message")
+            .and_then(|x| x.as_str())
+            .unwrap_or("接口返回失败");
+        return make_empty_source(provider, "error", latency_ms, None, msg);
+    }
 
     let mobile = v.get("mobile").and_then(|x| x.as_bool()).unwrap_or(false);
     let proxy = v.get("proxy").and_then(|x| x.as_bool());
@@ -381,10 +445,10 @@ async fn query_ipqs(client: &reqwest::Client, key: &str, ip: &str) -> PuritySour
     }
 
     let t0 = Instant::now();
+    let encoded_key = crate::core::clash_api::urlencoding_component(key.trim());
+    let encoded_ip = crate::core::clash_api::urlencoding_component(ip.trim());
     let url = format!(
-        "https://ipqualityscore.com/api/json/ip/{}/{}?strictness=1&allow_public_access_points=true",
-        key.trim(),
-        ip
+        "https://ipqualityscore.com/api/json/ip/{encoded_key}/{encoded_ip}?strictness=1&allow_public_access_points=true"
     );
     let resp = client.get(&url).send().await;
     let latency_ms = t0.elapsed().as_millis() as u64;
@@ -392,10 +456,27 @@ async fn query_ipqs(client: &reqwest::Client, key: &str, ip: &str) -> PuritySour
     let Ok(r) = resp else {
         return make_empty_source(provider, "error", latency_ms, Some(ip.into()), "IPQS 请求失败");
     };
+    let status_code = r.status();
+    if !status_code.is_success() {
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            Some(ip.into()),
+            &format!("IPQS HTTP {status_code}"),
+        );
+    }
 
     let Ok(v) = r.json::<serde_json::Value>().await else {
         return make_empty_source(provider, "error", latency_ms, Some(ip.into()), "IPQS 解析失败");
     };
+    if v.get("success").and_then(|x| x.as_bool()) == Some(false) {
+        let msg = v
+            .get("message")
+            .and_then(|x| x.as_str())
+            .unwrap_or("IPQS Key 无效或额度耗尽");
+        return make_empty_source(provider, "error", latency_ms, Some(ip.into()), msg);
+    }
 
     let fraud_score = v
         .get("fraud_score")
@@ -447,9 +528,10 @@ async fn query_abuseipdb(client: &reqwest::Client, key: &str, ip: &str) -> Purit
     }
 
     let t0 = Instant::now();
+    let encoded_ip = crate::core::clash_api::urlencoding_component(ip.trim());
     let resp = client
         .get(format!(
-            "https://api.abuseipdb.com/api/v2/check?ipAddress={ip}&maxAgeInDays=90"
+            "https://api.abuseipdb.com/api/v2/check?ipAddress={encoded_ip}&maxAgeInDays=90"
         ))
         .header("Key", key.trim())
         .header("Accept", "application/json")
@@ -460,12 +542,39 @@ async fn query_abuseipdb(client: &reqwest::Client, key: &str, ip: &str) -> Purit
     let Ok(r) = resp else {
         return make_empty_source(provider, "error", latency_ms, Some(ip.into()), "AbuseIPDB 请求失败");
     };
+    let status_code = r.status();
 
     let Ok(v) = r.json::<serde_json::Value>().await else {
-        return make_empty_source(provider, "error", latency_ms, Some(ip.into()), "AbuseIPDB 解析失败");
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            Some(ip.into()),
+            &format!("AbuseIPDB HTTP {status_code}"),
+        );
     };
+    let Some(data_obj) = v.get("data").filter(|d| d.is_object()) else {
+        let detail = v
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .and_then(|a| a.first())
+            .and_then(|x| x.get("detail"))
+            .and_then(|d| d.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| format!("AbuseIPDB HTTP {status_code}"));
+        return make_empty_source(provider, "error", latency_ms, Some(ip.into()), &detail);
+    };
+    if !status_code.is_success() {
+        return make_empty_source(
+            provider,
+            "error",
+            latency_ms,
+            Some(ip.into()),
+            &format!("AbuseIPDB HTTP {status_code}"),
+        );
+    }
 
-    let data = v.get("data");
+    let data = Some(data_obj);
     let abuse_score = data
         .and_then(|d| d.get("abuseConfidenceScore"))
         .and_then(|x| x.as_u64())
@@ -656,6 +765,8 @@ fn build_probe_no_redirect_client(core_running: bool, mixed_port: u16) -> Result
         let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{mixed_port}"))
             .map_err(|e| format!("构造本地探测代理失败: {e}"))?;
         builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
     }
     builder.build().map_err(|e| e.to_string())
 }
@@ -707,10 +818,21 @@ async fn probe_gemini_status(client: &reqwest::Client, region_unsupported: bool)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if loc.contains("sorry") || loc.contains("unavailable") || loc.contains("unsupported") {
+        if loc.contains("sorry")
+            || loc.contains("unavailable")
+            || loc.contains("unsupported")
+            || loc.contains("faq")
+            || loc.contains("region")
+        {
             return "blocked".into();
         }
-        return "supported".into();
+        if loc.starts_with("/app")
+            || loc.contains("gemini.google.com/app")
+            || loc.contains("accounts.google.com")
+        {
+            return "supported".into();
+        }
+        return "blocked".into();
     }
     "unreachable".into()
 }
@@ -759,7 +881,13 @@ pub async fn run_purity_check(
         .iter()
         .find_map(|s| s.country_code.clone().filter(|c| !c.is_empty()))
         .unwrap_or_default();
-    let region_unsupported = !primary_cc.is_empty() && is_gemini_unsupported_region(&primary_cc);
+    let restricted_hits = [&r_ipapi, &r_ipinfo, &r_ip_api]
+        .iter()
+        .filter_map(|s| s.country_code.as_deref())
+        .filter(|cc| is_gemini_unsupported_region(cc))
+        .count();
+    let region_unsupported = (!primary_cc.is_empty() && is_gemini_unsupported_region(&primary_cc))
+        || restricted_hits >= 2;
 
     let (r_ipqs, r_abuse, google_status, gemini_status) = tokio::join!(
         query_ipqs(&proxy_client, &settings.ipqs_api_key, &exit_ip),
@@ -1028,10 +1156,15 @@ pub async fn run_purity_check(
             "high".to_string(),
             "代理出口 IP 与直连一致！可能当前处于直连模式或节点未接管外部流量。".to_string(),
         )
-    } else if all_traffic_proxied {
+    } else if all_traffic_proxied && settings.enable_doh_fakeip {
         (
             "low".to_string(),
             "全机流量均由当前境外节点接管（未回落本地直连），已启用加密 DNS 防泄露。".to_string(),
+        )
+    } else if all_traffic_proxied {
+        (
+            "medium".to_string(),
+            "全机流量均由当前境外节点接管，但未启用内置 DoH + Fake-IP，建议在「安全设置」开启防 DNS 泄露。".to_string(),
         )
     } else if settings.enable_doh_fakeip {
         (

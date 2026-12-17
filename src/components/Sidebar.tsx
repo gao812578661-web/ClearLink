@@ -11,7 +11,10 @@ import {
   Database,
   RefreshCw,
 } from "lucide-react";
-import type { CoreStatus, PageId, ProfileItem } from "../types";
+import type { CoreStatus, IconStyle, PageId, ProfileItem } from "../types";
+import iconMidnight from "../assets/icon-midnight.png";
+import iconPorcelain from "../assets/icon-porcelain.png";
+import iconCobalt from "../assets/icon-cobalt.png";
 
 import { formatBytes, formatExpire } from "../utils/format";
 import { winClose, winMinimize, winStartDragging, winToggleMaximize } from "../api/tauri";
@@ -24,7 +27,10 @@ interface SidebarProps {
   memoryBytes?: number;
   activeProfile: ProfileItem | null;
   refreshingProfile: boolean;
+  profileBusy?: boolean;
   onRefreshProfile: (id: string) => void;
+  iconStyle?: IconStyle;
+  isDark?: boolean;
 }
 
 type NavItem = { id: PageId; label: string; icon: React.FC<{ className?: string }> };
@@ -57,8 +63,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   memoryBytes,
   activeProfile,
   refreshingProfile,
+  profileBusy = false,
   onRefreshProfile,
+  iconStyle = "auto",
+  isDark = false,
 }) => {
+  const brandIconSrc =
+    iconStyle === "midnight"
+      ? iconMidnight
+      : iconStyle === "porcelain"
+      ? iconPorcelain
+      : iconStyle === "cobalt"
+      ? iconCobalt
+      : isDark
+      ? iconMidnight
+      : iconPorcelain;
   const handleTopMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest("button")) return;
     if (e.buttons === 1) {
@@ -116,38 +135,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Brand Header */}
         <div className="flex items-center gap-2.5 px-2 mb-4">
-          <div
-            className="w-7.5 h-7.5 rounded-[8px] border flex items-center justify-center transition-colors"
-            style={{
-              background: "var(--brand-icon-bg)",
-              borderColor: "var(--brand-icon-border)",
-              boxShadow: "var(--brand-icon-shadow)",
-            }}
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
-              <defs>
-                <linearGradient id="sr-grad" x1="0" y1="2" x2="0" y2="22" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stopColor="#33b6ff" />
-                  <stop offset="52%" stopColor="#6086f6" />
-                  <stop offset="100%" stopColor="#a35ee8" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M12 3.2C8.7 6.2 7.8 10 8.3 13.1c-1.8 1.4-2.5 3-2.3 4.8 1.5-.6 2.8-1 4-0.6.6.8 1.3 1.1 2 1.1s1.4-.3 2-1.1c1.2-.4 2.5 0 4 .6.2-1.8-.5-3.4-2.3-4.8.5-3.1-.4-6.9-3.7-9.9z"
-                stroke="url(#sr-grad)"
-                strokeWidth="1.65"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <circle cx="12" cy="10" r="1.9" stroke="url(#sr-grad)" strokeWidth="1.6" />
-              <path
-                d="M12 18.9c-1.3 0-1.6 1.5 0 3.1 1.6-1.6 1.3-3.1 0-3.1z"
-                stroke="url(#sr-grad)"
-                strokeWidth="1.5"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
+          <img
+            src={brandIconSrc}
+            alt="Shadowrocket"
+            draggable={false}
+            className="w-8 h-8 rounded-[8px] object-contain shrink-0 select-none"
+          />
           <div className="leading-tight">
             <div className="text-[13.5px] font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>
               Shadowrocket
@@ -235,7 +228,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {activeProfile.sourceType === "remote" && (
                   <button
                     type="button"
-                    disabled={refreshingProfile}
+                    disabled={refreshingProfile || profileBusy}
                     onClick={(e) => {
                       e.stopPropagation();
                       onRefreshProfile(activeProfile.id);

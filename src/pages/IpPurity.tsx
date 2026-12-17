@@ -200,14 +200,23 @@ export const IpPurity: React.FC<IpPurityProps> = ({
       ? activeGroup
       : firstSelector ?? activeGroup;
   }, [activeGroup, firstSelector]);
+  const recommendChain = useMemo(
+    () => resolveProxyChain(proxies, recommendGroup?.name ?? ""),
+    [proxies, recommendGroup?.name]
+  );
 
-  const effectiveLeafName = primaryChain.leafName || primaryGroup?.now || "";
+  const effectiveLeafName =
+    recommendChain.leafName || recommendGroup?.now || primaryChain.leafName || primaryGroup?.now || "";
+
+  const copiedIpTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedIpTimerRef.current), []);
 
   const handleCopyIp = async (ip: string) => {
     try {
       await navigator.clipboard.writeText(ip);
       setCopiedIp(true);
-      window.setTimeout(() => setCopiedIp(false), 1800);
+      window.clearTimeout(copiedIpTimerRef.current);
+      copiedIpTimerRef.current = window.setTimeout(() => setCopiedIp(false), 1800);
     } catch {
       // ignore
     }

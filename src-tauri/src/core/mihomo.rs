@@ -1,10 +1,16 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
 use uuid::Uuid;
+
+pub type CoreLogBuffer = Arc<Mutex<VecDeque<String>>>;
 
 use crate::core::config::{app_data_dir, atomic_write_bytes, bin_dir, runtime_config_path};
 use crate::models::{AppSettings, ProxyMode};
@@ -153,6 +159,12 @@ pub fn build_runtime_yaml(
             "bind-address",
             serde_yaml::Value::String("127.0.0.1".to_string()),
         );
+    } else {
+        set_yaml_key(
+            map,
+            "bind-address",
+            serde_yaml::Value::String("*".to_string()),
+        );
     }
     set_yaml_key(
         map,
@@ -180,7 +192,7 @@ pub fn build_runtime_yaml(
         "log-level",
         serde_yaml::Value::String(
             if settings.disable_disk_logs {
-                "silent"
+                "error"
             } else {
                 "info"
             }
@@ -322,10 +334,176 @@ fallback-filter:
         set_yaml_key(map, "listeners", serde_yaml::Value::Sequence(listeners));
     }
 
+    // Provide fast CDN mirror defaults for GeoIP/GeoSite/MMDB/ASN if the profile omits geox-url
+    if !map.contains_key(&serde_yaml::Value::String("geox-url".to_string())) {
+        let geox_yaml = r#"
+geoip: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
+geosite: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
+mmdb: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
+asn: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb
+"#;
+        if let Ok(geox_val) = serde_yaml::from_str::<serde_yaml::Value>(geox_yaml) {
+            set_yaml_key(map, "geox-url", geox_val);
+        }
+    }
+
+    if settings.bypass_lan {
+        const LAN_DIRECT_RULES: &[&str] = &[
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+            "IP-CIDR6,::1/128,DIRECT,no-resolve",
+            "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+            "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+        ];
+
+        let existing_rules = map
+            .get(&serde_yaml::Value::String("rules".to_string()))
+            .and_then(|v| v.as_sequence())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut merged_rules: Vec<serde_yaml::Value> =
+            Vec::with_capacity(LAN_DIRECT_RULES.len() + existing_rules.len());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for &rule in LAN_DIRECT_RULES {
+            let key = rule.to_ascii_uppercase();
+            if seen.insert(key) {
+                merged_rules.push(serde_yaml::Value::String(rule.to_string()));
+            }
+        }
+        for entry in existing_rules {
+            if let Some(s) = entry.as_str() {
+                let key = s.trim().to_ascii_uppercase();
+                if seen.contains(&key) {
+                    continue;
+                }
+            }
+            merged_rules.push(entry);
+        }
+        set_yaml_key(map, "rules", serde_yaml::Value::Sequence(merged_rules));
+    }
+
     serde_yaml::to_string(&doc).map_err(|e| format!("序列化运行时配置失败: {e}"))
 }
 
-pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<Child, String> {
+const GEODATA_FILES: &[&str] = &[
+    "Country.mmdb",
+    "geoip.metadb",
+    "geoip.dat",
+    "geosite.dat",
+    "ASN.mmdb",
+];
+
+/// Sync bundled GeoIP/GeoSite files from beside the executable into app_data_dir,
+/// and remove half-downloaded `geoip.metadb` left behind by earlier interrupted starts.
+pub fn sync_bundled_geodata() {
+    let data_dir = app_data_dir();
+    let _ = fs::create_dir_all(&data_dir);
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for name in GEODATA_FILES {
+                let src = exe_dir.join(name);
+                let Ok(src_meta) = fs::metadata(&src) else {
+                    continue;
+                };
+                if !src_meta.is_file() || src_meta.len() < 64 * 1024 {
+                    continue;
+                }
+                let dst = data_dir.join(name);
+                let need_copy = match fs::metadata(&dst) {
+                    Ok(dst_meta) => !dst_meta.is_file() || dst_meta.len() < 64 * 1024,
+                    Err(_) => true,
+                };
+                if need_copy {
+                    if let Ok(bytes) = fs::read(&src) {
+                        let _ = atomic_write_bytes(&dst, &bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    // If a valid Country.mmdb exists alongside a truncated geoip.metadb (< 2 MB),
+    // remove the broken metadb so mihomo does not fail trying to parse it first.
+    let mmdb_ok = fs::metadata(data_dir.join("Country.mmdb"))
+        .map(|m| m.is_file() && m.len() >= 1024 * 1024)
+        .unwrap_or(false);
+    let metadb_path = data_dir.join("geoip.metadb");
+    if mmdb_ok {
+        if let Ok(meta) = fs::metadata(&metadb_path) {
+            if meta.is_file() && meta.len() < 2 * 1024 * 1024 {
+                let _ = fs::remove_file(&metadb_path);
+            }
+        }
+    }
+}
+
+pub fn purge_corrupted_geodata() {
+    let data_dir = app_data_dir();
+    for name in ["geoip.metadb", "Country.mmdb", "geoip.dat", "geosite.dat"] {
+        let _ = fs::remove_file(data_dir.join(name));
+    }
+    sync_bundled_geodata();
+}
+
+pub fn is_geodata_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("mmdb")
+        || low.contains("geoip")
+        || low.contains("geosite")
+        || low.contains("geodata")
+        || low.contains("unexpected eof")
+        || low.contains("corrupt")
+}
+
+fn spawn_log_drain<R: AsyncRead + Unpin + Send + 'static>(reader: R, logs: CoreLogBuffer) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut guard = logs.lock().await;
+            if guard.len() >= 40 {
+                guard.pop_front();
+            }
+            guard.push_back(trimmed.to_string());
+        }
+    });
+}
+
+async fn extract_last_error_line(logs: &CoreLogBuffer) -> Option<String> {
+    let guard = logs.lock().await;
+    let picked = guard
+        .iter()
+        .rev()
+        .find(|l| {
+            let low = l.to_ascii_lowercase();
+            low.contains("level=fatal")
+                || low.contains("level=error")
+                || low.contains("fatal")
+                || low.contains("error")
+        })
+        .or_else(|| guard.back())
+        .cloned()?;
+    let trimmed = picked.trim();
+    if trimmed.chars().count() > 240 {
+        let s: String = trimmed.chars().take(240).collect();
+        Some(format!("{s}..."))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<(Child, CoreLogBuffer), String> {
+    sync_bundled_geodata();
     let runtime_path = runtime_config_path();
     atomic_write_bytes(&runtime_path, runtime_yaml.as_bytes())?;
 
@@ -335,8 +513,8 @@ pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<Child,
         .arg("-f")
         .arg(&runtime_path)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
@@ -345,11 +523,27 @@ pub async fn spawn_mihomo(core_path: &Path, runtime_yaml: &str) -> Result<Child,
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("启动 mihomo 内核进程失败: {e}"))
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 mihomo 内核进程失败: {e}"))?;
+
+    let logs: CoreLogBuffer = Arc::new(Mutex::new(VecDeque::with_capacity(40)));
+    if let Some(stdout) = child.stdout.take() {
+        spawn_log_drain(stdout, logs.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_log_drain(stderr, logs.clone());
+    }
+
+    Ok((child, logs))
 }
 
-pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Result<Option<String>, String> {
+pub async fn wait_controller_ready(
+    child: &mut Child,
+    logs: &CoreLogBuffer,
+    controller_addr: &str,
+    secret: &str,
+) -> Result<Option<String>, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_millis(800))
@@ -357,7 +551,15 @@ pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Resul
         .map_err(|e| e.to_string())?;
 
     let url = format!("http://{controller_addr}/version");
-    for attempt in 0..50 {
+    for attempt in 0..230 {
+        if let Ok(Some(status)) = child.try_wait() {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            return match extract_last_error_line(logs).await {
+                Some(detail) => Err(format!("mihomo 内核异常退出 ({status})：{detail}")),
+                None => Err(format!("mihomo 内核异常退出 ({status})，请检查订阅配置或规则文件")),
+            };
+        }
+
         if let Ok(resp) = client
             .get(&url)
             .header("Authorization", format!("Bearer {secret}"))
@@ -371,11 +573,16 @@ pub async fn wait_controller_ready(controller_addr: &str, secret: &str) -> Resul
                 return Ok(ver);
             }
         }
-        let delay_ms = if attempt < 10 { 50 } else { 150 };
+        let delay_ms = if attempt < 10 { 80 } else { 200 };
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
 
-    Err("mihomo 内核启动超时，未能连接到本地控制端口".to_string())
+    match extract_last_error_line(logs).await {
+        Some(detail) => Err(format!(
+            "mihomo 内核启动超时，未能连接到本地控制端口（最后日志：{detail}）"
+        )),
+        None => Err("mihomo 内核启动超时，未能连接到本地控制端口".to_string()),
+    }
 }
 
 pub(crate) fn sha256_hex(data: &[u8]) -> String {
@@ -474,6 +681,67 @@ struct GithubReleaseAsset {
     digest: Option<String>,
 }
 
+pub(crate) fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+pub(crate) fn parse_mihomo_asset_from_expanded_html(
+    html: &str,
+    tag: &str,
+    preferred_names: &[String],
+) -> Option<(String, String, String)> {
+    let prefix = format!("/MetaCubeX/mihomo/releases/download/{tag}/");
+    for asset_name in preferred_names {
+        let mut search_from = 0usize;
+        while let Some(rel_pos) = html[search_from..].find(&prefix) {
+            let link_start = search_from + rel_pos;
+            let name_start = link_start + prefix.len();
+            let name_end_rel = html[name_start..]
+                .find(|c: char| {
+                    matches!(c, '"' | '\'' | '?' | '#' | '<' | ' ' | '\n' | '\r' | '\t')
+                })
+                .unwrap_or(html.len() - name_start);
+            let found_name = &html[name_start..name_start + name_end_rel];
+            search_from = name_start + name_end_rel;
+
+            if found_name != asset_name.as_str() {
+                continue;
+            }
+
+            let next_link_end = html[search_from..]
+                .find(&prefix)
+                .map(|r| search_from + r)
+                .unwrap_or(html.len());
+            let win_end = floor_char_boundary(html, link_start.saturating_add(1200).min(next_link_end));
+            if win_end <= link_start {
+                continue;
+            }
+            let slice = &html[link_start..win_end];
+            if let Some(sha_pos) = slice.find("sha256:") {
+                let hex_start = sha_pos + 7;
+                let hex_end = hex_start + 64;
+                if hex_end <= slice.len() && slice.is_char_boundary(hex_end) {
+                    let candidate = &slice[hex_start..hex_end];
+                    if is_valid_sha256_hex(candidate) {
+                        let dl_url = format!(
+                            "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
+                        );
+                        return Some((
+                            asset_name.clone(),
+                            dl_url,
+                            candidate.to_ascii_lowercase(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 pub(crate) fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -610,28 +878,10 @@ async fn fallback_resolve_via_github_releases(
         if let Ok(resp) = client.get(&expanded_url).send().await {
             if resp.status().is_success() {
                 if let Ok(html) = resp.text().await {
-                    for asset_name in &preferred_names {
-                        if let Some(pos) = html.find(asset_name.as_str()) {
-                            let window_end = (pos + 1200).min(html.len());
-                            let slice = &html[pos..window_end];
-                            if let Some(sha_pos) = slice.find("sha256:") {
-                                let hex_start = sha_pos + 7;
-                                if hex_start + 64 <= slice.len() {
-                                    let candidate = &slice[hex_start..hex_start + 64];
-                                    if is_valid_sha256_hex(candidate) {
-                                        let dl_url = format!(
-                                            "https://github.com/MetaCubeX/mihomo/releases/download/{tag}/{asset_name}"
-                                        );
-                                        return Ok((
-                                            tag,
-                                            asset_name.clone(),
-                                            dl_url,
-                                            candidate.to_ascii_lowercase(),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
+                    if let Some((asset_name, dl_url, sha)) =
+                        parse_mihomo_asset_from_expanded_html(&html, &tag, &preferred_names)
+                    {
+                        return Ok((tag, asset_name, dl_url, sha));
                     }
                 }
             }
@@ -983,6 +1233,62 @@ mod tests {
     }
 
     #[test]
+    fn test_build_runtime_yaml_bypass_lan_direct_rules() {
+        let base_yaml = "proxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\nrules:\n  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n  - DOMAIN-SUFFIX,google.com,PROXY\n  - MATCH,PROXY\n";
+        let mut settings = AppSettings::default();
+        settings.bypass_lan = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let rules: Vec<&str> = doc["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(rules.contains(&"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"));
+        assert!(rules.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
+        assert!(rules.contains(&"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"));
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|&&r| r == "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+                .count(),
+            1
+        );
+        assert_eq!(rules[rules.len() - 2], "DOMAIN-SUFFIX,google.com,PROXY");
+        assert_eq!(rules[rules.len() - 1], "MATCH,PROXY");
+
+        settings.bypass_lan = false;
+        let out_no = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc_no: serde_yaml::Value = serde_yaml::from_str(&out_no).unwrap();
+        let rules_no: Vec<&str> = doc_no["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(!rules_no.contains(&"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"));
+    }
+
+    #[test]
     fn test_build_runtime_yaml_use_system_hosts() {
         let base_yaml = "proxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\n";
         let mut settings = AppSettings::default();
@@ -1015,5 +1321,46 @@ mod tests {
         let doc_true: serde_yaml::Value = serde_yaml::from_str(&out_true).unwrap();
         assert_eq!(doc_true["dns"]["use-system-hosts"].as_bool(), Some(true));
         assert_eq!(doc_true["dns"]["use-hosts"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_allow_lan_overrides_bind_address() {
+        let base_yaml = "bind-address: 127.0.0.1\nproxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\n";
+        let mut settings = AppSettings::default();
+        settings.allow_lan = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(doc["bind-address"].as_str(), Some("*"));
+    }
+
+    #[test]
+    fn test_parse_mihomo_asset_from_expanded_html_boundary() {
+        let preferred = vec!["mihomo-windows-amd64-compatible-v1.19.0.zip".to_string()];
+        let multibyte = "中文".repeat(600);
+        let html = format!(
+            r#"<a href="/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-compatible-v1.19.0.zip.sha256"></a>
+               <a href="/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-compatible-v1.19.0.zip"></a>{multibyte}
+               <a href="/MetaCubeX/mihomo/releases/download/v1.19.0/other.zip"></a>
+               <span>sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</span>"#
+        );
+        assert!(parse_mihomo_asset_from_expanded_html(&html, "v1.19.0", &preferred).is_none());
+
+        let ok_html = r#"
+            <a href="/MetaCubeX/mihomo/releases/download/v1.19.0/mihomo-windows-amd64-compatible-v1.19.0.zip"></a>
+            <span>sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span>
+        "#;
+        let (name, _, sha) =
+            parse_mihomo_asset_from_expanded_html(ok_html, "v1.19.0", &preferred).unwrap();
+        assert_eq!(name, "mihomo-windows-amd64-compatible-v1.19.0.zip");
+        assert_eq!(sha, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
     }
 }

@@ -475,12 +475,13 @@ export const Profiles: React.FC<ProfilesProps> = ({
         >
           <button
             type="button"
+            disabled={busy || Boolean(refreshingProfileId)}
             onClick={() => {
               const id = ctxMenu.profile.id;
               setCtxMenu(null);
               onActivate(id);
             }}
-            className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             <CheckCircle2 className="w-3.5 h-3.5 text-[#0a84ff]" />
             设为使用中
@@ -490,12 +491,13 @@ export const Profiles: React.FC<ProfilesProps> = ({
             <>
               <button
                 type="button"
+                disabled={busy || Boolean(refreshingProfileId)}
                 onClick={() => {
                   const id = ctxMenu.profile.id;
                   setCtxMenu(null);
                   onRefresh(id);
                 }}
-                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 立即更新订阅
@@ -590,12 +592,13 @@ export const Profiles: React.FC<ProfilesProps> = ({
 
           <button
             type="button"
+            disabled={busy || Boolean(refreshingProfileId)}
             onClick={() => {
               const id = ctxMenu.profile.id;
               setCtxMenu(null);
               onDelete(id);
             }}
-            className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-red-500 hover:bg-red-500/10 cursor-pointer"
+            className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-red-500 hover:bg-red-500/10 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             删除配置

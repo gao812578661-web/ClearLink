@@ -13,8 +13,11 @@ import {
   ExternalLink,
   Sparkles,
 } from "lucide-react";
-import type { AppSettings, AppUpdateInfo, CoreStatus, ThemeMode } from "../types";
+import type { AppSettings, AppUpdateInfo, CoreStatus, IconStyle, ThemeMode } from "../types";
 import pkg from "../../package.json";
+import iconMidnight from "../assets/icon-midnight.png";
+import iconPorcelain from "../assets/icon-porcelain.png";
+import iconCobalt from "../assets/icon-cobalt.png";
 
 const Markdown = React.lazy(() => import("react-markdown"));
 
@@ -22,8 +25,11 @@ interface SettingsProps {
   settings: AppSettings | null;
   status: CoreStatus | null;
   busy: boolean;
-  onSave: (next: AppSettings) => Promise<void>;
+  onSave: (next: AppSettings) => Promise<boolean>;
+  onNotify: (text: string, isError?: boolean) => void;
   onChangeTheme: (theme: ThemeMode) => void;
+  onChangeIconStyle: (iconStyle: IconStyle) => void;
+  isDark: boolean;
   onDownloadCore: () => Promise<void>;
   onClearPrivacy: () => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
@@ -40,7 +46,10 @@ export const Settings: React.FC<SettingsProps> = ({
   status,
   busy,
   onSave,
+  onNotify,
   onChangeTheme,
+  onChangeIconStyle,
+  isDark,
   onDownloadCore,
   onClearPrivacy,
   onRelaunchAdmin,
@@ -54,6 +63,10 @@ export const Settings: React.FC<SettingsProps> = ({
   const [form, setForm] = useState<AppSettings | null>(settings);
   const [portInput, setPortInput] = useState<string>(settings ? String(settings.mixedPort) : "8080");
   const prevSettingsRef = useRef<AppSettings | null>(settings);
+  const formRef = useRef<AppSettings | null>(form);
+  formRef.current = form;
+  const portInputRef = useRef<string>(portInput);
+  portInputRef.current = portInput;
   const portableUrl = updateInfo?.portableDownloadUrl;
 
   useEffect(() => {
@@ -63,16 +76,52 @@ export const Settings: React.FC<SettingsProps> = ({
       setForm(null);
       return;
     }
-    if (
-      prev &&
-      prev.theme !== settings.theme &&
-      (Object.keys(settings) as (keyof AppSettings)[]).every(
-        (k) => k === "theme" || prev[k] === settings[k]
-      )
-    ) {
-      setForm((cur) => (cur ? { ...cur, theme: settings.theme } : settings));
+
+    const cur = formRef.current;
+    if (!cur) {
+      setForm(settings);
+      setPortInput(String(settings.mixedPort));
       return;
     }
+
+    if (
+      prev &&
+      (Object.keys(settings) as (keyof AppSettings)[]).every(
+        (k) => k === "theme" || k === "iconStyle" || prev[k] === settings[k]
+      )
+    ) {
+      setForm((c) =>
+        c
+          ? {
+              ...c,
+              theme: settings.theme,
+              iconStyle: settings.iconStyle,
+            }
+          : settings
+      );
+      return;
+    }
+
+    const isDirty =
+      portInputRef.current !== String(prev?.mixedPort ?? cur.mixedPort) ||
+      (Object.keys(cur) as (keyof AppSettings)[]).some(
+        (k) => k !== "theme" && k !== "iconStyle" && cur[k] !== (prev?.[k] ?? settings[k])
+      );
+    if (isDirty) {
+      setForm((c) =>
+        c
+          ? {
+              ...c,
+              theme: settings.theme,
+              iconStyle: settings.iconStyle,
+              enableTun:
+                prev && prev.enableTun !== settings.enableTun ? settings.enableTun : c.enableTun,
+            }
+          : settings
+      );
+      return;
+    }
+
     setForm(settings);
     setPortInput(String(settings.mixedPort));
   }, [settings]);
@@ -108,6 +157,34 @@ export const Settings: React.FC<SettingsProps> = ({
     { id: "dark", label: "深色 macOS", icon: Moon },
   ];
 
+  const iconOptions: { id: IconStyle; label: string; desc: string; src: string }[] = [
+    {
+      id: "auto",
+      label: "跟随主题",
+      desc: "浅色冰瓷 · 深色午夜",
+      src: isDark ? iconMidnight : iconPorcelain,
+    },
+    {
+      id: "porcelain",
+      label: "冰瓷蓝紫",
+      desc: "通透浅色玻璃",
+      src: iconPorcelain,
+    },
+    {
+      id: "midnight",
+      label: "午夜极光",
+      desc: "深邃暗黑玻璃",
+      src: iconMidnight,
+    },
+    {
+      id: "cobalt",
+      label: "深钴玻璃",
+      desc: "高对比原生质感",
+      src: iconCobalt,
+    },
+  ];
+  const currentIconStyle: IconStyle = form.iconStyle ?? "auto";
+
   const switchGroups: {
     groupTitle: string;
     items: { key: keyof AppSettings; title: string; desc: string }[];
@@ -122,8 +199,8 @@ export const Settings: React.FC<SettingsProps> = ({
         },
         {
           key: "bypassLan",
-          title: "TUN 绕过局域网与内网网段（推荐）",
-          desc: "排除 10/172.16/192.168、Tailscale 及组播段，防止 TUN 劫持本地 SSH/UDP 工业设备通信",
+          title: "绕过局域网与内网网段（推荐）",
+          desc: "分流规则置顶 10/172.16/192.168/127/100.64 等私网直连（DIRECT），并在 TUN 模式下排除这些网段，防止内网 Web/SSH/UDP 被代理拦截",
         },
         {
           key: "autoCloseConnection",
@@ -190,34 +267,85 @@ export const Settings: React.FC<SettingsProps> = ({
         {/* Appearance */}
         <section>
           <div className="swift-section-label">外观与主题</div>
-          <div className="swift-group p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-[13px] font-medium">显示模式</div>
-              <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                点选即刻生效并自动保存，支持跟随 Windows 深浅色切换
+          <div className="swift-group">
+            <div className="swift-row p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-medium">显示模式</div>
+                <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                  点选即刻生效并自动保存，支持跟随 Windows 深浅色切换
+                </div>
+              </div>
+              <div className="mac-segmented grid grid-cols-3 min-w-[270px]">
+                {themes.map((t) => {
+                  const Icon = t.icon;
+                  const active = form.theme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setForm((prev) => (prev ? { ...prev, theme: t.id } : prev));
+                        onChangeTheme(t.id);
+                      }}
+                      className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                        active ? "mac-segmented-item-active" : ""
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {t.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            <div className="mac-segmented grid grid-cols-3 min-w-[270px]">
-              {themes.map((t) => {
-                const Icon = t.icon;
-                const active = form.theme === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setForm((prev) => (prev ? { ...prev, theme: t.id } : prev));
-                      onChangeTheme(t.id);
-                    }}
-                    className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
-                      active ? "mac-segmented-item-active" : ""
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
+
+            <div className="swift-row p-4 space-y-3">
+              <div>
+                <div className="text-[13px] font-medium">应用图标</div>
+                <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                  点选即刻同步侧栏、窗口及系统托盘图标；默认浅色使用「冰瓷蓝紫」、深色使用「午夜极光」
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {iconOptions.map((opt) => {
+                  const active = currentIconStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setForm((prev) => (prev ? { ...prev, iconStyle: opt.id } : prev));
+                        onChangeIconStyle(opt.id);
+                      }}
+                      className="p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        borderColor: active ? "var(--accent)" : "var(--border-hairline)",
+                      }}
+                    >
+                      <img
+                        src={opt.src}
+                        alt={opt.label}
+                        draggable={false}
+                        className="w-9 h-9 rounded-[8px] object-contain shrink-0 select-none"
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className="text-[12px] font-semibold truncate"
+                          style={{ color: active ? "var(--accent)" : "var(--text-primary)" }}
+                        >
+                          {opt.label}
+                        </div>
+                        <div className="text-[10px] truncate" style={{ color: "var(--text-tertiary)" }}>
+                          {opt.desc}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </section>
@@ -282,15 +410,15 @@ export const Settings: React.FC<SettingsProps> = ({
                 }}
                 onBlur={() => {
                   const parsed = Number(portInput);
-                  const valid =
+                  if (
                     portInput.trim() !== "" &&
                     Number.isInteger(parsed) &&
                     parsed >= 1024 &&
                     parsed <= 65535
-                      ? parsed
-                      : 8080;
-                  setPortInput(String(valid));
-                  setForm((prev) => (prev ? { ...prev, mixedPort: valid } : prev));
+                  ) {
+                    setPortInput(String(parsed));
+                    setForm((prev) => (prev ? { ...prev, mixedPort: parsed } : prev));
+                  }
                 }}
                 placeholder="1024 - 65535（默认 8080）"
                 className="w-full px-3 py-2 rounded-[9px] border bg-transparent outline-none font-mono tabular-nums"
@@ -495,19 +623,26 @@ export const Settings: React.FC<SettingsProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => {
+            onClick={async () => {
               const parsed = Number(portInput);
-              const validPort =
-                portInput.trim() !== "" &&
-                Number.isInteger(parsed) &&
-                parsed >= 1024 &&
-                parsed <= 65535
-                  ? parsed
-                  : 8080;
-              const nextForm = { ...form, mixedPort: validPort };
-              setPortInput(String(validPort));
+              if (
+                portInput.trim() === "" ||
+                !Number.isInteger(parsed) ||
+                parsed < 1024 ||
+                parsed > 65535
+              ) {
+                onNotify("本地混合代理端口必须在 1024 ~ 65535 之间", true);
+                return;
+              }
+              const nextForm = { ...form, mixedPort: parsed };
+              setPortInput(String(parsed));
               setForm(nextForm);
-              void onSave(nextForm);
+              const ok = await onSave(nextForm);
+              if (ok) {
+                prevSettingsRef.current = nextForm;
+                formRef.current = nextForm;
+                portInputRef.current = String(parsed);
+              }
             }}
             className="swift-btn-prominent inline-flex items-center gap-1.5 px-5 py-2 rounded-[9px] text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
           >
