@@ -68,7 +68,14 @@ function readGoogleProbesCache(profileId: string): Record<string, GoogleNodeProb
     ) {
       return null;
     }
-    return parsed.probes;
+    const normalized: Record<string, GoogleNodeProbe> = {};
+    for (const [name, probe] of Object.entries(parsed.probes)) {
+      normalized[name] = {
+        ...probe,
+        probedAt: typeof probe.probedAt === "number" ? probe.probedAt : parsed.updatedAt,
+      };
+    }
+    return normalized;
   } catch {
     return null;
   }
@@ -164,6 +171,7 @@ export const App: React.FC = () => {
   const selectTimerRef = useRef<number | undefined>(undefined);
   const autoDelayInFlightRef = useRef(false);
   const autoPurityInFlightRef = useRef(false);
+  const autoPurityPromiseRef = useRef<Promise<void> | null>(null);
   const googleProbeInFlightRef = useRef(false);
   const lastOpenRefreshTsRef = useRef(0);
   const selectedGroupNameRef = useRef(selectedGroupName);
@@ -424,8 +432,9 @@ export const App: React.FC = () => {
         }
         setGoogleProbes((prev) => {
           const next = { ...prev };
+          const probedAt = Date.now();
           for (const item of res) {
-            next[item.nodeName] = item;
+            next[item.nodeName] = { ...item, probedAt };
           }
           googleProbesRef.current = next;
           if (reqProfileId) {
@@ -521,7 +530,7 @@ export const App: React.FC = () => {
           pendingAutoPurityRef.current = false;
           autoPurityInFlightRef.current = true;
           setAutoPurityChecking(true);
-          void api
+          const purityPromise = api
             .runPurityCheck(true)
             .then((report) => {
               if (!mountedRef.current || reqEpoch !== purityEpochRef.current) return;
@@ -550,6 +559,9 @@ export const App: React.FC = () => {
             })
             .finally(() => {
               autoPurityInFlightRef.current = false;
+              if (autoPurityPromiseRef.current === purityPromise) {
+                autoPurityPromiseRef.current = null;
+              }
               if (mountedRef.current) {
                 setAutoPurityChecking(false);
                 if (pendingAutoPurityRef.current && statusRef.current?.running) {
@@ -569,11 +581,12 @@ export const App: React.FC = () => {
                 }
               }
             });
+          autoPurityPromiseRef.current = purityPromise;
         }
       }
 
-      // 3. Wait for active-node delay test to finish before concurrent AI candidate probes
-      await delayPromise;
+      // 3. Wait for active-node delay test and background IP purity check to finish before AI candidate probes
+      await Promise.all([delayPromise, autoPurityPromiseRef.current ?? Promise.resolve()]);
       if (!mountedRef.current || !statusRef.current?.running) return;
 
       // Silently probe uncached AI-friendly candidate nodes on open (up to 12, 8 concurrent)
@@ -1149,8 +1162,9 @@ export const App: React.FC = () => {
         }
         setGoogleProbes((prev) => {
           const next = { ...prev };
+          const probedAt = Date.now();
           for (const item of res) {
-            next[item.nodeName] = item;
+            next[item.nodeName] = { ...item, probedAt };
           }
           googleProbesRef.current = next;
           if (reqProfileId) {

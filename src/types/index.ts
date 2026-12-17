@@ -67,6 +67,7 @@ export interface GoogleNodeProbe {
   apiDelayMs: number | null;
   stable: boolean;
   jitterMs: number | null;
+  probedAt?: number;
 }
 
 export interface SubscriptionInfo {

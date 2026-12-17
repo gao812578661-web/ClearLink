@@ -349,7 +349,8 @@ export function rankGoogleFriendlyNodes(params: {
       }
 
       if (probe.googleOk) {
-        probeOrDelayScore += stable ? 8 : -10;
+        const stabilityBonus = stable ? 8 : jitterMs !== null ? 0 : -8;
+        probeOrDelayScore += stabilityBonus;
         const d = probe.apiDelayMs ?? probe.googleDelayMs ?? 999;
         const latencyBonus =
           d < 200 ? 10 : d < 320 ? 7 : d < 500 ? 4 : d < 800 ? 1 : 0;

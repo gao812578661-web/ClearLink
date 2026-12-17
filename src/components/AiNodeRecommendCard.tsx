@@ -70,6 +70,22 @@ export const AiNodeRecommendCard: React.FC<AiNodeRecommendCardProps> = ({
     [candidateNodes, googleProbes]
   );
 
+  const latestProbedTimeLabel = useMemo(() => {
+    let latest = 0;
+    for (const n of candidateNodes) {
+      const ts = googleProbes[n]?.probedAt;
+      if (typeof ts === "number" && ts > latest) {
+        latest = ts;
+      }
+    }
+    if (!latest) return null;
+    const d = new Date(latest);
+    if (Number.isNaN(d.getTime())) return null;
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }, [candidateNodes, googleProbes]);
+
   if (!recommendGroup || (topRecommendations.length === 0 && regionPref !== "us")) {
     return null;
   }
@@ -96,9 +112,11 @@ export const AiNodeRecommendCard: React.FC<AiNodeRecommendCardProps> = ({
             </div>
             <div className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>
               {probingGoogle
-                ? `正在并发实测 ${candidateNodes.length} 个候选节点的 Google 204、Gemini 200、AI API 与双包稳定性...`
+                ? `正在实测 ${candidateNodes.length} 个候选节点的 Google 204、Gemini 连通、AI API 与双包稳定性...`
                 : probedInCandidatesCount > 0
-                ? `已实测 ${probedInCandidatesCount} 个候选节点（含 googleapis 真实 API 与抖动检测）`
+                ? `已实测 ${probedInCandidatesCount} 个候选节点（含 googleapis 真实 API 与抖动检测${
+                    latestProbedTimeLabel ? ` · ${latestProbedTimeLabel} 实测` : ""
+                  }）`
                 : "基于地区、协议稳定性与历史 IP 评分初筛 · 点击「实测优选」验证真实 AI API"}
             </div>
           </div>

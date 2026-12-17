@@ -461,6 +461,27 @@ pub(crate) async fn test_proxy_url_delay(
     }
 }
 
+async fn test_proxy_url_delay_with_retry(
+    client: &reqwest::Client,
+    addr: &str,
+    secret: &str,
+    node: &str,
+    target_url: &str,
+    expected: &str,
+    timeout_ms: u64,
+) -> Option<u64> {
+    if let Some(d) = test_proxy_url_delay(client, addr, secret, node, target_url, expected, timeout_ms).await {
+        return Some(d);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    test_proxy_url_delay(client, addr, secret, node, target_url, expected, timeout_ms).await
+}
+
+pub(crate) fn is_probe_stable(avg_delay_ms: u64, jitter_ms: u64) -> bool {
+    let threshold = 250u64.max(avg_delay_ms.saturating_mul(35) / 100);
+    jitter_ms <= threshold
+}
+
 pub async fn probe_google_nodes(
     addr: &str,
     secret: &str,
@@ -488,7 +509,7 @@ pub async fn probe_google_nodes(
         }
     }
 
-    let sem = Arc::new(Semaphore::new(8));
+    let sem = Arc::new(Semaphore::new(4));
     let mut handles = Vec::new();
 
     for node_name in unique_nodes {
@@ -498,7 +519,7 @@ pub async fn probe_google_nodes(
         let sec_s = secret.to_string();
         handles.push(tokio::spawn(async move {
             let _guard = permit.acquire_owned().await.ok();
-            let g1 = test_proxy_url_delay(
+            let g_warm = test_proxy_url_delay_with_retry(
                 &c,
                 &addr_s,
                 &sec_s,
@@ -508,20 +529,11 @@ pub async fn probe_google_nodes(
                 timeout_ms,
             )
             .await;
-            let google_ok = g1.is_some();
+            let google_ok = g_warm.is_some();
 
-            let (gemini_delay_ms, genai_delay_ms, cloudcode_delay_ms, g2) = if google_ok {
-                let (gemini_res, genai_res, cloudcode_res) = tokio::join!(
-                    test_proxy_url_delay(
-                        &c,
-                        &addr_s,
-                        &sec_s,
-                        &node_name,
-                        "https://gemini.google.com/",
-                        "200",
-                        timeout_ms,
-                    ),
-                    test_proxy_url_delay(
+            let (gemini_delay_ms, genai_delay_ms, cloudcode_delay_ms, s1, s2) = if google_ok {
+                let (genai_res, cloudcode_res) = tokio::join!(
+                    test_proxy_url_delay_with_retry(
                         &c,
                         &addr_s,
                         &sec_s,
@@ -530,7 +542,7 @@ pub async fn probe_google_nodes(
                         "200/404",
                         timeout_ms,
                     ),
-                    test_proxy_url_delay(
+                    test_proxy_url_delay_with_retry(
                         &c,
                         &addr_s,
                         &sec_s,
@@ -540,8 +552,18 @@ pub async fn probe_google_nodes(
                         timeout_ms,
                     )
                 );
-                // Run the second 204 probe last so mihomo's trailing history delay stays valid when Google works.
-                let g2_res = test_proxy_url_delay(
+                let gemini_res = test_proxy_url_delay_with_retry(
+                    &c,
+                    &addr_s,
+                    &sec_s,
+                    &node_name,
+                    "https://gemini.google.com/",
+                    "200/301/302",
+                    timeout_ms,
+                )
+                .await;
+                // Sample two warm 204 requests last so mihomo's trailing history delay stays valid when Google works.
+                let s1_res = test_proxy_url_delay(
                     &c,
                     &addr_s,
                     &sec_s,
@@ -551,9 +573,20 @@ pub async fn probe_google_nodes(
                     timeout_ms,
                 )
                 .await;
-                (gemini_res, genai_res, cloudcode_res, g2_res)
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                let s2_res = test_proxy_url_delay(
+                    &c,
+                    &addr_s,
+                    &sec_s,
+                    &node_name,
+                    "https://www.google.com/generate_204",
+                    "204",
+                    timeout_ms,
+                )
+                .await;
+                (gemini_res, genai_res, cloudcode_res, s1_res, s2_res)
             } else {
-                (None, None, None, None)
+                (None, None, None, None, None)
             };
 
             let gemini_ok = gemini_delay_ms.is_some();
@@ -564,16 +597,18 @@ pub async fn probe_google_nodes(
                 (None, Some(b)) => Some(b),
                 _ => None,
             };
-            let google_delay_ms = match (g1, g2) {
+            let google_delay_ms = match (s1, s2) {
                 (Some(a), Some(b)) => Some((a + b) / 2),
-                (Some(a), None) => Some(a),
-                _ => None,
+                _ => s2.or(s1).or(g_warm),
             };
-            let jitter_ms = match (g1, g2) {
+            let jitter_ms = match (s1, s2) {
                 (Some(a), Some(b)) => Some(a.abs_diff(b)),
                 _ => None,
             };
-            let stable = g1.is_some() && g2.is_some() && jitter_ms.map(|j| j <= 250).unwrap_or(false);
+            let stable = match (s1, s2) {
+                (Some(a), Some(b)) => is_probe_stable((a + b) / 2, a.abs_diff(b)),
+                _ => false,
+            };
 
             GoogleNodeProbe {
                 node_name,
@@ -612,4 +647,20 @@ pub fn urlencoding_component(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_probe_stable;
+
+    #[test]
+    fn adaptive_stability_threshold_handles_low_and_high_latency() {
+        // Low latency (200ms): floor threshold is 250ms
+        assert!(is_probe_stable(200, 250));
+        assert!(!is_probe_stable(200, 251));
+
+        // High latency (1200ms): 35% of 1200 = 420ms
+        assert!(is_probe_stable(1200, 420));
+        assert!(!is_probe_stable(1200, 421));
+    }
 }
