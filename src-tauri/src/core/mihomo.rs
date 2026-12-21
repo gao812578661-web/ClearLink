@@ -1356,6 +1356,9 @@ mod tests {
         )
         .unwrap();
         let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let expected_hijack = serde_yaml::to_value(["any:53"]).unwrap();
+        assert_eq!(doc["tun"]["stack"].as_str(), Some("gvisor"));
+        assert_eq!(doc["tun"]["dns-hijack"], expected_hijack);
         let excludes = doc["tun"]["route-exclude-address"].as_sequence().unwrap();
         let cidrs: Vec<&str> = excludes.iter().filter_map(|v| v.as_str()).collect();
         assert!(cidrs.contains(&"192.168.0.0/16"));
@@ -1373,6 +1376,8 @@ mod tests {
         )
         .unwrap();
         let doc_no: serde_yaml::Value = serde_yaml::from_str(&out_no_bypass).unwrap();
+        assert_eq!(doc_no["tun"]["stack"].as_str(), Some("gvisor"));
+        assert_eq!(doc_no["tun"]["dns-hijack"], expected_hijack);
         assert!(doc_no["tun"]["route-exclude-address"].is_null());
     }
 
