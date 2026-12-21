@@ -127,6 +127,25 @@ fn set_yaml_key(map: &mut serde_yaml::Mapping, key: &str, val: serde_yaml::Value
     map.insert(serde_yaml::Value::String(key.to_string()), val);
 }
 
+fn has_non_empty_yaml_value(map: &serde_yaml::Mapping, key: &str) -> bool {
+    match map.get(&serde_yaml::Value::String(key.to_string())) {
+        Some(serde_yaml::Value::Null) | None => false,
+        Some(serde_yaml::Value::String(s)) => !s.trim().is_empty(),
+        Some(serde_yaml::Value::Sequence(seq)) => !seq.is_empty(),
+        Some(serde_yaml::Value::Mapping(m)) => !m.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn yaml_string_seq(items: &[&str]) -> serde_yaml::Value {
+    serde_yaml::Value::Sequence(
+        items
+            .iter()
+            .map(|s| serde_yaml::Value::String((*s).to_string()))
+            .collect(),
+    )
+}
+
 pub fn build_runtime_yaml(
     profile_yaml: &str,
     settings: &AppSettings,
@@ -247,51 +266,176 @@ strict-route: false
     set_yaml_key(map, "tun", tun_val);
 
     if settings.enable_doh_fakeip {
+        const DEFAULT_NAMESERVER: &[&str] = &["223.5.5.5", "119.29.29.29"];
+        const DEFAULT_DOH_SERVERS: &[&str] = &[
+            "https://doh.pub/dns-query",
+            "https://dns.alidns.com/dns-query",
+        ];
+        const DEFAULT_FALLBACK_SERVERS: &[&str] = &[
+            "https://1.1.1.1/dns-query",
+            "https://dns.google/dns-query",
+        ];
+        const BASE_FAKE_IP_FILTER: &[&str] = &[
+            "*.lan",
+            "*.local",
+            "*.arpa",
+            "time.*.com",
+            "ntp.*.com",
+            "time.windows.com",
+            "+.market.xiaomi.com",
+            "localhost.ptlogin2.qq.com",
+            "*.msftncsi.com",
+            "*.msftconnecttest.com",
+        ];
+
+        let mut dns_map = map
+            .get(&serde_yaml::Value::String("dns".to_string()))
+            .and_then(|v| v.as_mapping())
+            .cloned()
+            .unwrap_or_default();
+
+        // Check whether the profile already defines its own DNS routing/upstream strategy
+        let has_custom_upstream = has_non_empty_yaml_value(&dns_map, "nameserver")
+            || has_non_empty_yaml_value(&dns_map, "nameserver-policy")
+            || has_non_empty_yaml_value(&dns_map, "fallback");
+
         let dns_listen = if tun_active { ":53" } else { "127.0.0.1:1053" };
-        let use_sys_hosts = settings.use_system_hosts;
-        let dns_yaml = format!(
-            r#"
-enable: true
-listen: {dns_listen}
-enhanced-mode: fake-ip
-fake-ip-range: 198.18.0.1/16
-fake-ip-filter-mode: blacklist
-fake-ip-filter:
-  - '*.lan'
-  - '*.local'
-  - '*.arpa'
-  - time.*.com
-  - ntp.*.com
-  - +.market.xiaomi.com
-  - localhost.ptlogin2.qq.com
-  - '*.msftncsi.com'
-  - www.msftconnecttest.com
-use-hosts: {use_sys_hosts}
-use-system-hosts: {use_sys_hosts}
-default-nameserver:
-  - 223.6.6.6
-  - 8.8.8.8
-nameserver:
-  - https://doh.pub/dns-query
-  - https://dns.alidns.com/dns-query
-proxy-server-nameserver:
-  - https://doh.pub/dns-query
-  - https://dns.alidns.com/dns-query
-  - tls://223.5.5.5
-fallback:
-  - https://1.1.1.1/dns-query
-  - https://dns.google/dns-query
-fallback-filter:
-  geoip: true
-  geoip-code: CN
-  ipcidr:
-    - 240.0.0.0/4
-    - 0.0.0.0/32
-"#
+        set_yaml_key(&mut dns_map, "enable", serde_yaml::Value::Bool(true));
+        set_yaml_key(
+            &mut dns_map,
+            "listen",
+            serde_yaml::Value::String(dns_listen.to_string()),
         );
-        let dns_val: serde_yaml::Value =
-            serde_yaml::from_str(&dns_yaml).map_err(|e| e.to_string())?;
-        set_yaml_key(map, "dns", dns_val);
+        set_yaml_key(
+            &mut dns_map,
+            "enhanced-mode",
+            serde_yaml::Value::String("fake-ip".to_string()),
+        );
+        set_yaml_key(&mut dns_map, "ipv6", serde_yaml::Value::Bool(false));
+        set_yaml_key(
+            &mut dns_map,
+            "use-hosts",
+            serde_yaml::Value::Bool(settings.use_system_hosts),
+        );
+        set_yaml_key(
+            &mut dns_map,
+            "use-system-hosts",
+            serde_yaml::Value::Bool(settings.use_system_hosts),
+        );
+
+        if !has_non_empty_yaml_value(&dns_map, "fake-ip-range") {
+            set_yaml_key(
+                &mut dns_map,
+                "fake-ip-range",
+                serde_yaml::Value::String("198.18.0.1/16".to_string()),
+            );
+        }
+        if !has_non_empty_yaml_value(&dns_map, "default-nameserver") {
+            set_yaml_key(
+                &mut dns_map,
+                "default-nameserver",
+                yaml_string_seq(DEFAULT_NAMESERVER),
+            );
+        }
+        if !has_non_empty_yaml_value(&dns_map, "proxy-server-nameserver") {
+            set_yaml_key(
+                &mut dns_map,
+                "proxy-server-nameserver",
+                yaml_string_seq(DEFAULT_DOH_SERVERS),
+            );
+        }
+        if !has_non_empty_yaml_value(&dns_map, "direct-nameserver") {
+            set_yaml_key(
+                &mut dns_map,
+                "direct-nameserver",
+                yaml_string_seq(DEFAULT_DOH_SERVERS),
+            );
+        }
+        if !has_non_empty_yaml_value(&dns_map, "nameserver") {
+            set_yaml_key(
+                &mut dns_map,
+                "nameserver",
+                yaml_string_seq(DEFAULT_DOH_SERVERS),
+            );
+        }
+
+        if !has_custom_upstream {
+            if !dns_map.contains_key(&serde_yaml::Value::String("respect-rules".to_string())) {
+                set_yaml_key(&mut dns_map, "respect-rules", serde_yaml::Value::Bool(true));
+            }
+            set_yaml_key(
+                &mut dns_map,
+                "fallback",
+                yaml_string_seq(DEFAULT_FALLBACK_SERVERS),
+            );
+            if !has_non_empty_yaml_value(&dns_map, "fallback-filter") {
+                let mut ff_map = serde_yaml::Mapping::new();
+                set_yaml_key(&mut ff_map, "geoip", serde_yaml::Value::Bool(true));
+                set_yaml_key(
+                    &mut ff_map,
+                    "geoip-code",
+                    serde_yaml::Value::String("CN".to_string()),
+                );
+                set_yaml_key(
+                    &mut ff_map,
+                    "ipcidr",
+                    yaml_string_seq(&["240.0.0.0/4", "0.0.0.0/32"]),
+                );
+                set_yaml_key(
+                    &mut dns_map,
+                    "fallback-filter",
+                    serde_yaml::Value::Mapping(ff_map),
+                );
+            }
+        }
+
+        let is_whitelist = dns_map
+            .get(&serde_yaml::Value::String("fake-ip-filter-mode".to_string()))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().eq_ignore_ascii_case("whitelist"))
+            .unwrap_or(false);
+
+        if !is_whitelist {
+            if !has_non_empty_yaml_value(&dns_map, "fake-ip-filter-mode") {
+                set_yaml_key(
+                    &mut dns_map,
+                    "fake-ip-filter-mode",
+                    serde_yaml::Value::String("blacklist".to_string()),
+                );
+            }
+            let existing_filter = dns_map
+                .get(&serde_yaml::Value::String("fake-ip-filter".to_string()))
+                .and_then(|v| v.as_sequence())
+                .cloned()
+                .unwrap_or_default();
+            let mut merged_filter: Vec<serde_yaml::Value> =
+                Vec::with_capacity(existing_filter.len() + BASE_FAKE_IP_FILTER.len());
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+            for entry in existing_filter {
+                if let Some(s) = entry.as_str() {
+                    let key = s.trim().to_ascii_lowercase();
+                    if seen.insert(key) {
+                        merged_filter.push(entry);
+                    }
+                } else {
+                    merged_filter.push(entry);
+                }
+            }
+            for &item in BASE_FAKE_IP_FILTER {
+                let key = item.trim().to_ascii_lowercase();
+                if seen.insert(key) {
+                    merged_filter.push(serde_yaml::Value::String(item.to_string()));
+                }
+            }
+            set_yaml_key(
+                &mut dns_map,
+                "fake-ip-filter",
+                serde_yaml::Value::Sequence(merged_filter),
+            );
+        }
+
+        set_yaml_key(map, "dns", serde_yaml::Value::Mapping(dns_map));
     }
 
     if let Some(sub_port) = sub_proxy_port {
@@ -1321,6 +1465,175 @@ mod tests {
         let doc_true: serde_yaml::Value = serde_yaml::from_str(&out_true).unwrap();
         assert_eq!(doc_true["dns"]["use-system-hosts"].as_bool(), Some(true));
         assert_eq!(doc_true["dns"]["use-hosts"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_merges_profile_dns_and_preserves_policies() {
+        let base_yaml = r#"
+dns:
+  cache-algorithm: arc
+  enable: true
+  ipv6: true
+  respect-rules: true
+  direct-nameserver:
+    - https://doh.pub/dns-query
+    - https://dns.alidns.com/dns-query
+  nameserver:
+    - https://dns.cloudflare.com/dns-query#节点选择
+    - https://dns.google/dns-query#节点选择
+  nameserver-policy:
+    rule-set:cn,microsoft@cn:
+      - https://doh.pub/dns-query
+      - https://dns.alidns.com/dns-query
+  fake-ip-filter:
+    - '*.lan'
+    - '*.custom.local'
+proxies:
+  - name: demo
+    type: ss
+    server: 1.1.1.1
+    port: 443
+"#;
+        let mut settings = AppSettings::default();
+        settings.enable_doh_fakeip = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            true,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let dns = &doc["dns"];
+        assert_eq!(dns["listen"].as_str(), Some(":53"));
+        assert_eq!(dns["ipv6"].as_bool(), Some(false));
+        assert_eq!(dns["enhanced-mode"].as_str(), Some("fake-ip"));
+        assert_eq!(dns["cache-algorithm"].as_str(), Some("arc"));
+        assert_eq!(dns["respect-rules"].as_bool(), Some(true));
+        assert!(dns["fallback"].is_null());
+
+        let direct: Vec<&str> = dns["direct-nameserver"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            direct,
+            vec!["https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"]
+        );
+
+        let policy_vals: Vec<&str> = dns["nameserver-policy"]["rule-set:cn,microsoft@cn"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            policy_vals,
+            vec!["https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"]
+        );
+
+        let ns: Vec<&str> = dns["nameserver"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            ns,
+            vec![
+                "https://dns.cloudflare.com/dns-query#节点选择",
+                "https://dns.google/dns-query#节点选择"
+            ]
+        );
+
+        let filters: Vec<&str> = dns["fake-ip-filter"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(filters.contains(&"*.custom.local"));
+        assert!(filters.contains(&"time.windows.com"));
+        assert!(filters.contains(&"*.msftncsi.com"));
+        assert_eq!(filters.iter().filter(|&&x| x == "*.lan").count(), 1);
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_fills_missing_dns_defaults_safely() {
+        let base_yaml = "proxies:\n  - name: demo\n    type: ss\n    server: 1.1.1.1\n    port: 443\n";
+        let mut settings = AppSettings::default();
+        settings.enable_doh_fakeip = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let dns = &doc["dns"];
+        assert_eq!(dns["listen"].as_str(), Some("127.0.0.1:1053"));
+        assert_eq!(dns["respect-rules"].as_bool(), Some(true));
+        let default_ns: Vec<&str> = dns["default-nameserver"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(default_ns.contains(&"223.5.5.5"));
+        assert!(!default_ns.contains(&"8.8.8.8"));
+        assert!(!dns["direct-nameserver"].as_sequence().unwrap().is_empty());
+        assert!(!dns["proxy-server-nameserver"].as_sequence().unwrap().is_empty());
+        assert!(!dns["nameserver"].as_sequence().unwrap().is_empty());
+        assert!(!dns["fallback"].as_sequence().unwrap().is_empty());
+        assert_eq!(dns["fallback-filter"]["geoip"].as_bool(), Some(true));
+        assert_eq!(dns["fallback-filter"]["geoip-code"].as_str(), Some("CN"));
+        assert!(!dns["fake-ip-filter"].as_sequence().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_build_runtime_yaml_preserves_whitelist_fake_ip_filter() {
+        let base_yaml = r#"
+dns:
+  fake-ip-filter-mode: whitelist
+  fake-ip-filter:
+    - '+.example.com'
+proxies:
+  - name: demo
+    type: ss
+    server: 1.1.1.1
+    port: 443
+"#;
+        let mut settings = AppSettings::default();
+        settings.enable_doh_fakeip = true;
+        let out = build_runtime_yaml(
+            base_yaml,
+            &settings,
+            &ProxyMode::Rule,
+            "127.0.0.1:9090",
+            "secret",
+            false,
+            None,
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let dns = &doc["dns"];
+        assert_eq!(dns["fake-ip-filter-mode"].as_str(), Some("whitelist"));
+        let filters: Vec<&str> = dns["fake-ip-filter"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(filters, vec!["+.example.com"]);
     }
 
     #[test]
