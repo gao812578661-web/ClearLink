@@ -2023,7 +2023,7 @@ pub fn hide_mini_window(app: AppHandle) {
 pub fn set_mini_pinned(app: AppHandle, state: State<'_, AppState>, pinned: bool) -> bool {
     state.mini_view_pinned.store(pinned, Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("mini") {
-        let _ = win.set_always_on_top(pinned);
+        let _ = win.set_always_on_top(true);
     }
     pinned
 }
