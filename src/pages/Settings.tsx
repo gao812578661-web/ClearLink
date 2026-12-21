@@ -13,7 +13,14 @@ import {
   ExternalLink,
   Sparkles,
 } from "lucide-react";
-import type { AppSettings, AppUpdateInfo, CoreStatus, IconStyle, ThemeMode } from "../types";
+import type {
+  AppSettings,
+  AppUpdateInfo,
+  CoreStatus,
+  IconStyle,
+  ThemeMode,
+  TrayClickAction,
+} from "../types";
 import pkg from "../../package.json";
 import iconMidnight from "../assets/icon-midnight.png";
 import iconPorcelain from "../assets/icon-porcelain.png";
@@ -29,6 +36,7 @@ interface SettingsProps {
   onNotify: (text: string, isError?: boolean) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeIconStyle: (iconStyle: IconStyle) => void;
+  onChangeTrayClickAction: (action: TrayClickAction) => void;
   isDark: boolean;
   onDownloadCore: () => Promise<void>;
   onClearPrivacy: () => Promise<void>;
@@ -49,6 +57,7 @@ export const Settings: React.FC<SettingsProps> = ({
   onNotify,
   onChangeTheme,
   onChangeIconStyle,
+  onChangeTrayClickAction,
   isDark,
   onDownloadCore,
   onClearPrivacy,
@@ -87,7 +96,12 @@ export const Settings: React.FC<SettingsProps> = ({
     if (
       prev &&
       (Object.keys(settings) as (keyof AppSettings)[]).every(
-        (k) => k === "theme" || k === "iconStyle" || prev[k] === settings[k]
+        (k) =>
+          k === "theme" ||
+          k === "iconStyle" ||
+          k === "trayClickAction" ||
+          k === "destroyWindowOnClose" ||
+          prev[k] === settings[k]
       )
     ) {
       setForm((c) =>
@@ -96,6 +110,8 @@ export const Settings: React.FC<SettingsProps> = ({
               ...c,
               theme: settings.theme,
               iconStyle: settings.iconStyle,
+              trayClickAction: settings.trayClickAction,
+              destroyWindowOnClose: settings.destroyWindowOnClose,
             }
           : settings
       );
@@ -105,7 +121,12 @@ export const Settings: React.FC<SettingsProps> = ({
     const isDirty =
       portInputRef.current !== String(prev?.mixedPort ?? cur.mixedPort) ||
       (Object.keys(cur) as (keyof AppSettings)[]).some(
-        (k) => k !== "theme" && k !== "iconStyle" && cur[k] !== (prev?.[k] ?? settings[k])
+        (k) =>
+          k !== "theme" &&
+          k !== "iconStyle" &&
+          k !== "trayClickAction" &&
+          k !== "destroyWindowOnClose" &&
+          cur[k] !== (prev?.[k] ?? settings[k])
       );
     if (isDirty) {
       setForm((c) =>
@@ -114,6 +135,11 @@ export const Settings: React.FC<SettingsProps> = ({
               ...c,
               theme: settings.theme,
               iconStyle: settings.iconStyle,
+              trayClickAction: settings.trayClickAction,
+              destroyWindowOnClose:
+                prev && prev.destroyWindowOnClose !== settings.destroyWindowOnClose
+                  ? settings.destroyWindowOnClose
+                  : c.destroyWindowOnClose,
               enableTun:
                 prev && prev.enableTun !== settings.enableTun ? settings.enableTun : c.enableTun,
             }
@@ -244,8 +270,8 @@ export const Settings: React.FC<SettingsProps> = ({
       items: [
         {
           key: "destroyWindowOnClose",
-          title: "关闭窗口销毁 WebView 仅留托盘",
-          desc: "极大幅降低后台内存占用，仅保留轻量 Rust 服务与代理内核",
+          title: "轻量模式（释放 WebView 内存）",
+          desc: "关闭主窗口或收起 Mini 悬浮窗时彻底销毁 WebView 进程，后台仅保留轻量 Rust 服务与代理内核",
         },
         {
           key: "autoLaunch",
@@ -355,6 +381,44 @@ export const Settings: React.FC<SettingsProps> = ({
           <section key={group.groupTitle}>
             <div className="swift-section-label">{group.groupTitle}</div>
             <div className="swift-group">
+              {group.groupTitle === "窗口与开机自启" && (
+                <div className="swift-row px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[12px]">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium">托盘左键单击操作</div>
+                    <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                      选择点击系统托盘图标时弹出 Mini 悬浮窗或直接打开主控制台（点选即刻生效）
+                    </div>
+                  </div>
+                  <div className="mac-segmented grid grid-cols-2 min-w-[208px]">
+                    {(
+                      [
+                        { id: "mini", label: "Mini 悬浮窗" },
+                        { id: "main", label: "主控制台" },
+                      ] as { id: TrayClickAction; label: string }[]
+                    ).map((opt) => {
+                      const active = (form.trayClickAction ?? "mini") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setForm((prev) =>
+                              prev ? { ...prev, trayClickAction: opt.id } : prev
+                            );
+                            onChangeTrayClickAction(opt.id);
+                          }}
+                          className={`py-1.5 px-3 rounded-[7px] text-[12px] font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                            active ? "mac-segmented-item-active" : ""
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               {group.items.map((item) => (
                 <div
                   key={item.key}

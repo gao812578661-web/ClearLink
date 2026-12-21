@@ -16,6 +16,7 @@ export interface RuleItem {
 export type ProxyMode = "rule" | "global" | "direct";
 export type ThemeMode = "system" | "light" | "dark";
 export type IconStyle = "auto" | "midnight" | "porcelain" | "cobalt";
+export type TrayClickAction = "mini" | "main";
 
 export interface CoreStatus {
   running: boolean;
@@ -120,6 +121,7 @@ export interface AppSettings {
   bypassLan: boolean;
   useSystemHosts: boolean;
   autoFallbackNode: boolean;
+  trayClickAction: TrayClickAction;
 }
 
 export interface PuritySourceResult {

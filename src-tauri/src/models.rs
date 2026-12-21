@@ -9,6 +9,10 @@ fn default_icon_style() -> String {
     "auto".to_string()
 }
 
+fn default_tray_click_action() -> String {
+    "mini".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyMode {
@@ -83,6 +87,8 @@ pub struct AppSettings {
     pub auto_fallback_node: bool,
     #[serde(default = "default_icon_style")]
     pub icon_style: String,
+    #[serde(default = "default_tray_click_action")]
+    pub tray_click_action: String,
 }
 
 impl Default for AppSettings {
@@ -106,6 +112,7 @@ impl Default for AppSettings {
             use_system_hosts: false,
             auto_fallback_node: false,
             icon_style: "auto".to_string(),
+            tray_click_action: "mini".to_string(),
         }
     }
 }

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api, isTauriEnv, winShowAndFocus } from "./api/tauri";
 import { getGoogleCandidateNodes, pickDefaultGroup, resolveProxyChain } from "./utils/proxy";
 import { Sidebar } from "./components/Sidebar";
@@ -26,6 +27,7 @@ import type {
   QuickIpInfo,
   RuleItem,
   ThemeMode,
+  TrayClickAction,
 } from "./types";
 
 const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
@@ -1227,6 +1229,73 @@ export const App: React.FC = () => {
       }
     });
 
+  const handleChangeTrayClickAction = (trayClickAction: TrayClickAction) =>
+    runAction("settings", async () => {
+      const prev = settingsRef.current;
+      if (!prev || (prev.trayClickAction ?? "mini") === trayClickAction) return;
+      const next: AppSettings = { ...prev, trayClickAction };
+      setSettings(next);
+      try {
+        const saved = await api.saveSettings(next);
+        if (mountedRef.current) setSettings(saved);
+      } catch (err) {
+        if (mountedRef.current) setSettings(prev);
+        throw err;
+      }
+    });
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let disposed = false;
+    let stateTimer: number | undefined;
+    const unlisteners: (() => void)[] = [];
+
+    const attach = async () => {
+      const u1 = await listen("clearlink://settings-updated", () => {
+        api
+          .getSettings()
+          .then((next) => {
+            if (mountedRef.current) setSettings(next);
+          })
+          .catch(() => {});
+      });
+      const u2 = await listen("clearlink://state-changed", () => {
+        window.clearTimeout(stateTimer);
+        stateTimer = window.setTimeout(() => {
+          api
+            .getCoreStatus()
+            .then((next) => {
+              if (!mountedRef.current) return;
+              prevTunEnabledRef.current = next.tunEnabled;
+              setStatus(next);
+              if (next.running) {
+                api
+                  .getProxies()
+                  .then((p) => {
+                    if (mountedRef.current && statusRef.current?.running) setProxies(p);
+                  })
+                  .catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }, 120);
+      });
+      if (disposed) {
+        u1();
+        u2();
+      } else {
+        unlisteners.push(u1, u2);
+      }
+    };
+    void attach();
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(stateTimer);
+      for (const u of unlisteners) u();
+    };
+  }, []);
+
   useEffect(() => {
     if (page === "rules" && isTauriEnv()) {
       api.getRules().then(setRules).catch(() => {});
@@ -1623,6 +1692,7 @@ export const App: React.FC = () => {
               onNotify={showToast}
               onChangeTheme={handleChangeTheme}
               onChangeIconStyle={handleChangeIconStyle}
+              onChangeTrayClickAction={handleChangeTrayClickAction}
               isDark={resolvedDark}
               onDownloadCore={handleDownloadCore}
               onClearPrivacy={() =>
