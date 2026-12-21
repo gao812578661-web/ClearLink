@@ -225,7 +225,7 @@ export const Settings: React.FC<SettingsProps> = ({
         {
           key: "enableDohFakeip",
           title: "强制启用 DoH + Fake-IP 防 DNS 泄露",
-          desc: "向运行时配置注入加密 DNS，防止域名解析明文暴露给本地运营商",
+          desc: "保留订阅原有 DNS 分流与直连解析，并补充加密 DoH + Fake-IP 防 DNS 泄露",
         },
         {
           key: "useSystemHosts",
