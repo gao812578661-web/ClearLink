@@ -32,6 +32,8 @@ pub struct AppState {
     pub mini_view_active: AtomicBool,
     pub mini_view_pinned: AtomicBool,
     pub mini_last_blur_ms: AtomicI64,
+    pub mini_last_shown_ms: AtomicI64,
+    pub mini_hide_epoch: AtomicI64,
     pub schedule_notify: Notify,
     pub core_started_notify: Notify,
 }
@@ -67,6 +69,8 @@ impl AppState {
             mini_view_active: AtomicBool::new(false),
             mini_view_pinned: AtomicBool::new(false),
             mini_last_blur_ms: AtomicI64::new(0),
+            mini_last_shown_ms: AtomicI64::new(0),
+            mini_hide_epoch: AtomicI64::new(0),
             schedule_notify: Notify::new(),
             core_started_notify: Notify::new(),
         }

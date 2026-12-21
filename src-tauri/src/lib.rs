@@ -308,12 +308,23 @@ fn is_recent_mini_blur(state: &AppState) -> bool {
     last > 0 && now_unix_ms().saturating_sub(last) < 300
 }
 
-fn build_theme_init_script(theme: &str) -> String {
+fn record_mini_shown(state: &AppState) {
+    state.mini_last_shown_ms.store(now_unix_ms(), Ordering::Relaxed);
+}
+
+fn is_within_mini_show_grace(state: &AppState) -> bool {
+    let last = state.mini_last_shown_ms.load(Ordering::Relaxed);
+    last > 0 && now_unix_ms().saturating_sub(last) < 600
+}
+
+fn build_theme_init_script(theme: &str, window_kind: &str) -> String {
     let theme_json = serde_json::to_string(theme).unwrap_or_else(|_| "\"system\"".to_string());
+    let kind_json = serde_json::to_string(window_kind).unwrap_or_else(|_| "\"main\"".to_string());
     format!(
         r##"(function() {{
   var mode = {theme_json};
   var isDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  window.__SR_WINDOW_KIND__ = {kind_json};
   window.__SR_INITIAL_THEME__ = mode;
   window.__SR_INITIAL_DARK__ = isDark;
   try {{ localStorage.setItem("sr_theme", mode); }} catch (e) {{}}
@@ -408,19 +419,20 @@ fn create_mini_window(
 ) -> tauri::Result<tauri::WebviewWindow> {
     let is_dark = resolve_is_dark(theme);
     let (bg, win_theme) = theme_window_colors(is_dark);
-    let init_script = build_theme_init_script(theme);
+    let init_script = build_theme_init_script(theme, "mini");
     let (_, win_bytes) = resolve_icon_bytes(theme, icon_style);
 
     let mut builder = WebviewWindowBuilder::new(
         app,
         "mini",
-        tauri::WebviewUrl::App("index.html?mini=1".into()),
+        tauri::WebviewUrl::App("index.html".into()),
     )
     .title("Shadowrocket Mini")
-    .inner_size(360.0, 420.0)
+    .inner_size(388.0, 452.0)
     .decorations(false)
     .resizable(false)
     .skip_taskbar(true)
+    .always_on_top(true)
     .shadow(true)
     .background_color(bg)
     .theme(Some(win_theme))
@@ -435,13 +447,34 @@ fn create_mini_window(
 pub fn close_or_hide_mini_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.mini_view_active.store(false, Ordering::SeqCst);
+    let epoch = state.mini_hide_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     let destroy = state.destroy_window_on_close.load(Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("mini") {
-        if destroy {
-            let _ = win.destroy();
-        } else {
-            let _ = win.hide();
-        }
+        let _ = win.hide();
+    }
+    if destroy {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            let st = handle.state::<AppState>();
+            if st.mini_hide_epoch.load(Ordering::SeqCst) == epoch
+                && !st.mini_view_active.load(Ordering::SeqCst)
+                && !st.mini_view_pinned.load(Ordering::Relaxed)
+                && st.destroy_window_on_close.load(Ordering::Relaxed)
+            {
+                let h2 = handle.clone();
+                defer_on_main_thread(&handle, move || {
+                    let st2 = h2.state::<AppState>();
+                    if st2.mini_hide_epoch.load(Ordering::SeqCst) == epoch
+                        && !st2.mini_view_active.load(Ordering::SeqCst)
+                    {
+                        if let Some(win) = h2.get_webview_window("mini") {
+                            let _ = win.destroy();
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -460,6 +493,9 @@ pub fn toggle_or_show_mini_window(app: &AppHandle, rect: Option<tauri::Rect>) {
         }
     }
 
+    // Cancel any pending deferred destroy task from a previous hide
+    state.mini_hide_epoch.fetch_add(1, Ordering::SeqCst);
+
     let window = if let Some(win) = app.get_webview_window("mini") {
         win
     } else {
@@ -476,15 +512,15 @@ pub fn toggle_or_show_mini_window(app: &AppHandle, rect: Option<tauri::Rect>) {
         }
     };
 
-    const MINI_WIDTH: f64 = 360.0;
-    const MINI_HEIGHT: f64 = 420.0;
+    const MINI_WIDTH: f64 = 388.0;
+    const MINI_HEIGHT: f64 = 452.0;
 
     let (mon_x, mon_y, mon_w, mon_h, scale_factor) =
         find_target_monitor(app, &window, rect.as_ref());
     let physical_w = MINI_WIDTH * scale_factor;
     let physical_h = MINI_HEIGHT * scale_factor;
 
-    let (mut win_x, mut win_y) = if let Some(r) = rect {
+    let valid_rect = rect.and_then(|r| {
         let (tray_x, tray_y) = match r.position {
             tauri::Position::Physical(p) => (p.x as f64, p.y as f64),
             tauri::Position::Logical(p) => (p.x * scale_factor, p.y * scale_factor),
@@ -493,7 +529,14 @@ pub fn toggle_or_show_mini_window(app: &AppHandle, rect: Option<tauri::Rect>) {
             tauri::Size::Physical(s) => (s.width as f64, s.height as f64),
             tauri::Size::Logical(s) => (s.width * scale_factor, s.height * scale_factor),
         };
+        if tray_x == 0.0 && tray_y == 0.0 && tray_w == 0.0 && tray_h == 0.0 {
+            None
+        } else {
+            Some((tray_x, tray_y, tray_w, tray_h))
+        }
+    });
 
+    let (mut win_x, mut win_y) = if let Some((tray_x, tray_y, tray_w, tray_h)) = valid_rect {
         let x = tray_x + (tray_w / 2.0) - (physical_w / 2.0);
         let y = if tray_y > mon_y + (mon_h / 2.0) {
             tray_y - physical_h - (6.0 * scale_factor)
@@ -522,8 +565,7 @@ pub fn toggle_or_show_mini_window(app: &AppHandle, rect: Option<tauri::Rect>) {
         win_y = mon_y + mon_h - physical_h - margin;
     }
 
-    let pinned = state.mini_view_pinned.load(Ordering::Relaxed);
-    let _ = window.set_always_on_top(pinned);
+    let _ = window.set_always_on_top(true);
     let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         MINI_WIDTH,
         MINI_HEIGHT,
@@ -532,8 +574,10 @@ pub fn toggle_or_show_mini_window(app: &AppHandle, rect: Option<tauri::Rect>) {
         win_x as i32,
         win_y as i32,
     )));
+    let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    record_mini_shown(&state);
     state.mini_view_active.store(true, Ordering::SeqCst);
     let _ = app.emit("clearlink://mini-show", ());
 }
@@ -550,7 +594,7 @@ fn create_main_window(
 ) -> tauri::Result<tauri::WebviewWindow> {
     let is_dark = resolve_is_dark(theme);
     let (bg, win_theme) = theme_window_colors(is_dark);
-    let init_script = build_theme_init_script(theme);
+    let init_script = build_theme_init_script(theme, "main");
 
     let (_, win_bytes) = resolve_icon_bytes(theme, icon_style);
     let mut builder = WebviewWindowBuilder::new(
@@ -1011,6 +1055,9 @@ pub fn run() {
             WindowEvent::Focused(false) if window.label() == "mini" => {
                 let app = window.app_handle().clone();
                 let state = app.state::<AppState>();
+                if is_within_mini_show_grace(&state) {
+                    return;
+                }
                 record_mini_blur(&state);
                 let pinned = state.mini_view_pinned.load(Ordering::Relaxed);
                 let active = state.mini_view_active.load(Ordering::SeqCst);
@@ -1022,11 +1069,13 @@ pub fn run() {
             }
             WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
+                if window.label() == "mini" {
+                    api.prevent_close();
+                    close_or_hide_mini_window(app);
+                    return;
+                }
                 let state = app.state::<AppState>();
                 let destroy_on_close = state.destroy_window_on_close.load(Ordering::Relaxed);
-                if window.label() == "mini" {
-                    state.mini_view_active.store(false, Ordering::SeqCst);
-                }
                 if !destroy_on_close {
                     api.prevent_close();
                     let _ = window.hide();

@@ -4,8 +4,18 @@ import App from "./App";
 import { MiniView } from "./components/MiniView";
 import "./styles/globals.css";
 
+const winKind = (window as unknown as { __SR_WINDOW_KIND__?: string }).__SR_WINDOW_KIND__;
+const tauriLabel = (
+  window as unknown as {
+    __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
+  }
+).__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+
 const isMiniWindow =
-  typeof window !== "undefined" && window.location.search.includes("mini");
+  typeof window !== "undefined" &&
+  (winKind === "mini" ||
+    tauriLabel === "mini" ||
+    window.location.search.includes("mini"));
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
