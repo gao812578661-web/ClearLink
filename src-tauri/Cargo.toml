@@ -1,6 +1,6 @@
 [package]
 name = "clearlink"
-version = "1.0.13"
+version = "1.0.14"
 description = "ClearLink - macOS-styled secure proxy client with IP purity & app chain tracking"
 authors = ["ClearLink"]
 edition = "2021"

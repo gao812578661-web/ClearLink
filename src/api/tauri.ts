@@ -121,4 +121,11 @@ export const api = {
   checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
   openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
   installAppUpdate: () => invoke<string>("install_app_update"),
+
+  openMainWindow: () => invoke<void>("open_main_window"),
+  hideMiniWindow: () => invoke<void>("hide_mini_window"),
+  setMiniPinned: (pinned: boolean) => invoke<boolean>("set_mini_pinned", { pinned }),
+  getMiniPinned: () => invoke<boolean>("get_mini_pinned"),
+  toggleLightweightMode: () => invoke<boolean>("toggle_lightweight_mode"),
+  quitApp: () => invoke<void>("quit_app"),
 };

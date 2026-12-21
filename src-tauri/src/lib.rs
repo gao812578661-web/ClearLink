@@ -8,20 +8,21 @@ use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder, WindowEvent,
 };
 
 use crate::commands::{
     activate_profile, check_app_update, clear_local_privacy_data, close_all_connections,
     close_connection, close_process_connections, create_sample_profile, delete_profile,
-    download_core, get_core_status, get_profile_content, get_profiles, get_proxies,
-    get_purity_history, get_rules, get_settings, import_local_profile, import_remote_profile,
-    install_app_update, open_profile_in_folder, open_release_url, probe_current_ip,
-    probe_google_friendly_nodes, refresh_profile, refresh_profile_internal, relaunch_as_admin,
-    rename_profile, restart_core, run_purity_check, save_profile_content, save_settings,
-    select_proxy, set_profile_update_interval, set_proxy_mode, start_core, start_core_internal,
-    stop_core, stop_core_internal, test_group_delays, test_proxy_delay, toggle_system_proxy,
-    toggle_tun_mode, update_profile_url,
+    download_core, get_core_status, get_mini_pinned, get_profile_content, get_profiles,
+    get_proxies, get_purity_history, get_rules, get_settings, hide_mini_window,
+    import_local_profile, import_remote_profile, install_app_update, open_main_window,
+    open_profile_in_folder, open_release_url, probe_current_ip, probe_google_friendly_nodes,
+    quit_app, refresh_profile, refresh_profile_internal, relaunch_as_admin, rename_profile,
+    restart_core, run_purity_check, save_profile_content, save_settings, select_proxy,
+    set_mini_pinned, set_profile_update_interval, set_proxy_mode, start_core,
+    start_core_internal, stop_core, stop_core_internal, test_group_delays, test_proxy_delay,
+    toggle_lightweight_mode, toggle_system_proxy, toggle_tun_mode, update_profile_url,
 };
 use crate::core::{config, sysproxy, system};
 use crate::models::ProxyMode;
@@ -34,6 +35,7 @@ pub struct TraySnapshot {
     pub mode: ProxyMode,
     pub tun_enabled: bool,
     pub sys_proxy_enabled: bool,
+    pub lightweight_mode: bool,
     pub profile_name: String,
     pub rule_count: usize,
     pub node_count: usize,
@@ -52,6 +54,7 @@ pub fn snapshot_from_inner(inner: &mut crate::state::RuntimeInner) -> TraySnapsh
     let mode = inner.meta.mode.clone();
     let tun_enabled = inner.settings.enable_tun && system::is_elevated();
     let sys_proxy_enabled = sysproxy::is_system_proxy_enabled(inner.settings.mixed_port);
+    let lightweight_mode = inner.settings.destroy_window_on_close;
     let active_id = inner.meta.active_profile_id.clone();
 
     let (profile_name, rule_count, node_count) = if let Some(pid) = active_id {
@@ -72,6 +75,7 @@ pub fn snapshot_from_inner(inner: &mut crate::state::RuntimeInner) -> TraySnapsh
         mode,
         tun_enabled,
         sys_proxy_enabled,
+        lightweight_mode,
         profile_name,
         rule_count,
         node_count,
@@ -80,7 +84,9 @@ pub fn snapshot_from_inner(inner: &mut crate::state::RuntimeInner) -> TraySnapsh
 
 pub fn build_tray_menu(app: &AppHandle, snap: &TraySnapshot) -> tauri::Result<Menu<tauri::Wry>> {
     let show_item =
-        MenuItem::with_id(app, "show", "打开 Shadowrocket 主界面", true, None::<&str>)?;
+        MenuItem::with_id(app, "show", "打开主控制台", true, None::<&str>)?;
+    let mini_item =
+        MenuItem::with_id(app, "mini_view", "Mini 悬浮窗", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let status_mode = MenuItem::with_id(
         app,
@@ -145,6 +151,14 @@ pub fn build_tray_menu(app: &AppHandle, snap: &TraySnapshot) -> tauri::Result<Me
         snap.sys_proxy_enabled,
         None::<&str>,
     )?;
+    let toggle_lightweight = CheckMenuItem::with_id(
+        app,
+        "toggle_lightweight",
+        "轻量模式（释放 WebView 内存）",
+        true,
+        snap.lightweight_mode,
+        None::<&str>,
+    )?;
     let sep4 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(
         app,
@@ -158,6 +172,7 @@ pub fn build_tray_menu(app: &AppHandle, snap: &TraySnapshot) -> tauri::Result<Me
         app,
         &[
             &show_item,
+            &mini_item,
             &sep1,
             &status_mode,
             &status_rules,
@@ -168,6 +183,7 @@ pub fn build_tray_menu(app: &AppHandle, snap: &TraySnapshot) -> tauri::Result<Me
             &sep3,
             &toggle_tun,
             &toggle_proxy,
+            &toggle_lightweight,
             &sep4,
             &quit_item,
         ],
@@ -188,6 +204,7 @@ pub async fn sync_tray_menu(app: &AppHandle, state: &AppState) {
         snapshot_from_inner(&mut guard)
     };
     update_tray_menu(app, &snap);
+    let _ = app.emit("clearlink://state-changed", ());
 }
 
 pub fn resolve_is_dark(theme: &str) -> bool {
@@ -253,17 +270,47 @@ pub fn apply_theme_icons(app: &AppHandle, theme: &str, icon_style: &str) {
             let _ = win.set_icon(img);
         }
     }
+    if let Some(mini) = app.get_webview_window("mini") {
+        let (bg, win_theme) = theme_window_colors(dark);
+        let _ = mini.set_background_color(Some(bg));
+        let _ = mini.set_theme(Some(win_theme));
+        if let Ok(img) = Image::from_bytes(win_bytes) {
+            let _ = mini.set_icon(img);
+        }
+    }
 }
 
-fn create_main_window(
-    app: &AppHandle,
-    theme: &str,
-    icon_style: &str,
-) -> tauri::Result<tauri::WebviewWindow> {
-    let is_dark = resolve_is_dark(theme);
-    let (bg, win_theme) = theme_window_colors(is_dark);
+pub fn defer_on_main_thread<F>(app: &AppHandle, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("clearlink-defer-main".into())
+        .spawn(move || {
+            let _ = app.run_on_main_thread(f);
+        });
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn record_mini_blur(state: &AppState) {
+    state.mini_last_blur_ms.store(now_unix_ms(), Ordering::Relaxed);
+}
+
+fn is_recent_mini_blur(state: &AppState) -> bool {
+    let last = state.mini_last_blur_ms.load(Ordering::Relaxed);
+    last > 0 && now_unix_ms().saturating_sub(last) < 300
+}
+
+fn build_theme_init_script(theme: &str) -> String {
     let theme_json = serde_json::to_string(theme).unwrap_or_else(|_| "\"system\"".to_string());
-    let init_script = format!(
+    format!(
         r##"(function() {{
   var mode = {theme_json};
   var isDark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -282,7 +329,228 @@ fn create_main_window(
     document.addEventListener("DOMContentLoaded", apply, {{ once: true }});
   }}
 }})();"##
-    );
+    )
+}
+
+fn find_target_monitor(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    rect: Option<&tauri::Rect>,
+) -> (f64, f64, f64, f64, f64) {
+    let monitors = app.available_monitors().unwrap_or_default();
+
+    if let Some(r) = rect {
+        for m in &monitors {
+            let pos = m.position();
+            let sz = m.size();
+            let sf = m.scale_factor();
+            let (px, py) = match r.position {
+                tauri::Position::Physical(p) => (p.x as f64, p.y as f64),
+                tauri::Position::Logical(p) => (p.x * sf, p.y * sf),
+            };
+            let left = pos.x as f64;
+            let top = pos.y as f64;
+            if px >= left && px <= left + sz.width as f64 && py >= top && py <= top + sz.height as f64 {
+                return (left, top, sz.width as f64, sz.height as f64, sf);
+            }
+        }
+        if let Some(best) = monitors.iter().min_by_key(|m| {
+            let pos = m.position();
+            let sz = m.size();
+            let sf = m.scale_factor();
+            let (px, py) = match r.position {
+                tauri::Position::Physical(p) => (p.x as f64, p.y as f64),
+                tauri::Position::Logical(p) => (p.x * sf, p.y * sf),
+            };
+            let dx = px - (pos.x as f64 + sz.width as f64 / 2.0);
+            let dy = py - (pos.y as f64 + sz.height as f64 / 2.0);
+            (dx * dx + dy * dy) as i64
+        }) {
+            let pos = best.position();
+            let sz = best.size();
+            return (
+                pos.x as f64,
+                pos.y as f64,
+                sz.width as f64,
+                sz.height as f64,
+                best.scale_factor(),
+            );
+        }
+    }
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(Some(m)) = main_win.current_monitor() {
+            let pos = m.position();
+            let sz = m.size();
+            return (pos.x as f64, pos.y as f64, sz.width as f64, sz.height as f64, m.scale_factor());
+        }
+    }
+
+    if let Ok(Some(m)) = window.current_monitor() {
+        let pos = m.position();
+        let sz = m.size();
+        return (pos.x as f64, pos.y as f64, sz.width as f64, sz.height as f64, m.scale_factor());
+    }
+
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let pos = m.position();
+        let sz = m.size();
+        return (pos.x as f64, pos.y as f64, sz.width as f64, sz.height as f64, m.scale_factor());
+    }
+
+    (0.0, 0.0, 1920.0, 1080.0, 1.0)
+}
+
+fn create_mini_window(
+    app: &AppHandle,
+    theme: &str,
+    icon_style: &str,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let is_dark = resolve_is_dark(theme);
+    let (bg, win_theme) = theme_window_colors(is_dark);
+    let init_script = build_theme_init_script(theme);
+    let (_, win_bytes) = resolve_icon_bytes(theme, icon_style);
+
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "mini",
+        tauri::WebviewUrl::App("index.html?mini=1".into()),
+    )
+    .title("Shadowrocket Mini")
+    .inner_size(360.0, 420.0)
+    .decorations(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .shadow(true)
+    .background_color(bg)
+    .theme(Some(win_theme))
+    .visible(false)
+    .initialization_script(&init_script);
+    if let Ok(img) = Image::from_bytes(win_bytes) {
+        builder = builder.icon(img)?;
+    }
+    builder.build()
+}
+
+pub fn close_or_hide_mini_window(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.mini_view_active.store(false, Ordering::SeqCst);
+    let destroy = state.destroy_window_on_close.load(Ordering::Relaxed);
+    if let Some(win) = app.get_webview_window("mini") {
+        if destroy {
+            let _ = win.destroy();
+        } else {
+            let _ = win.hide();
+        }
+    }
+}
+
+pub fn toggle_or_show_mini_window(app: &AppHandle, rect: Option<tauri::Rect>) {
+    let state = app.state::<AppState>();
+    if is_recent_mini_blur(&state) {
+        return;
+    }
+
+    if state.mini_view_active.load(Ordering::SeqCst) {
+        if let Some(win) = app.get_webview_window("mini") {
+            if win.is_visible().unwrap_or(false) {
+                close_or_hide_mini_window(app);
+                return;
+            }
+        }
+    }
+
+    let window = if let Some(win) = app.get_webview_window("mini") {
+        win
+    } else {
+        let (theme, icon_style) = tauri::async_runtime::block_on(async {
+            let guard = state.inner.lock().await;
+            (
+                guard.settings.theme.clone(),
+                guard.settings.icon_style.clone(),
+            )
+        });
+        match create_mini_window(app, &theme, &icon_style) {
+            Ok(w) => w,
+            Err(_) => return,
+        }
+    };
+
+    const MINI_WIDTH: f64 = 360.0;
+    const MINI_HEIGHT: f64 = 420.0;
+
+    let (mon_x, mon_y, mon_w, mon_h, scale_factor) =
+        find_target_monitor(app, &window, rect.as_ref());
+    let physical_w = MINI_WIDTH * scale_factor;
+    let physical_h = MINI_HEIGHT * scale_factor;
+
+    let (mut win_x, mut win_y) = if let Some(r) = rect {
+        let (tray_x, tray_y) = match r.position {
+            tauri::Position::Physical(p) => (p.x as f64, p.y as f64),
+            tauri::Position::Logical(p) => (p.x * scale_factor, p.y * scale_factor),
+        };
+        let (tray_w, tray_h) = match r.size {
+            tauri::Size::Physical(s) => (s.width as f64, s.height as f64),
+            tauri::Size::Logical(s) => (s.width * scale_factor, s.height * scale_factor),
+        };
+
+        let x = tray_x + (tray_w / 2.0) - (physical_w / 2.0);
+        let y = if tray_y > mon_y + (mon_h / 2.0) {
+            tray_y - physical_h - (6.0 * scale_factor)
+        } else {
+            tray_y + tray_h + (6.0 * scale_factor)
+        };
+        (x, y)
+    } else {
+        (
+            mon_x + mon_w - physical_w - (16.0 * scale_factor),
+            mon_y + mon_h - physical_h - (56.0 * scale_factor),
+        )
+    };
+
+    let margin = 8.0 * scale_factor;
+    if win_x < mon_x + margin {
+        win_x = mon_x + margin;
+    }
+    if win_x + physical_w > mon_x + mon_w - margin {
+        win_x = mon_x + mon_w - physical_w - margin;
+    }
+    if win_y < mon_y + margin {
+        win_y = mon_y + margin;
+    }
+    if win_y + physical_h > mon_y + mon_h - margin {
+        win_y = mon_y + mon_h - physical_h - margin;
+    }
+
+    let pinned = state.mini_view_pinned.load(Ordering::Relaxed);
+    let _ = window.set_always_on_top(pinned);
+    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        MINI_WIDTH,
+        MINI_HEIGHT,
+    )));
+    let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+        win_x as i32,
+        win_y as i32,
+    )));
+    let _ = window.show();
+    let _ = window.set_focus();
+    state.mini_view_active.store(true, Ordering::SeqCst);
+    let _ = app.emit("clearlink://mini-show", ());
+}
+
+pub fn trigger_shutdown_and_exit(app: &AppHandle) {
+    shutdown_cleanup(app);
+    app.exit(0);
+}
+
+fn create_main_window(
+    app: &AppHandle,
+    theme: &str,
+    icon_style: &str,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let is_dark = resolve_is_dark(theme);
+    let (bg, win_theme) = theme_window_colors(is_dark);
+    let init_script = build_theme_init_script(theme);
 
     let (_, win_bytes) = resolve_icon_bytes(theme, icon_style);
     let mut builder = WebviewWindowBuilder::new(
@@ -315,7 +583,7 @@ fn create_main_window(
     Ok(win)
 }
 
-fn show_or_recreate_main_window(app: &AppHandle) {
+pub fn show_or_recreate_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
@@ -400,7 +668,13 @@ pub fn run() {
             probe_google_friendly_nodes,
             check_app_update,
             open_release_url,
-            install_app_update
+            install_app_update,
+            open_main_window,
+            hide_mini_window,
+            set_mini_pinned,
+            get_mini_pinned,
+            toggle_lightweight_mode,
+            quit_app
         ])
         .setup(|app| {
             let state = app.state::<AppState>();
@@ -444,14 +718,47 @@ pub fn run() {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
+                        rect,
                         ..
                     } = event
                     {
-                        show_or_recreate_main_window(tray.app_handle());
+                        let app = tray.app_handle().clone();
+                        let opens_mini = app
+                            .state::<AppState>()
+                            .tray_click_opens_mini
+                            .load(Ordering::Relaxed);
+                        defer_on_main_thread(&app.clone(), move || {
+                            if opens_mini {
+                                toggle_or_show_mini_window(&app, Some(rect));
+                            } else {
+                                close_or_hide_mini_window(&app);
+                                show_or_recreate_main_window(&app);
+                            }
+                        });
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => show_or_recreate_main_window(app),
+                    "show" => {
+                        let handle = app.clone();
+                        defer_on_main_thread(app, move || {
+                            close_or_hide_mini_window(&handle);
+                            show_or_recreate_main_window(&handle);
+                        });
+                    }
+                    "mini_view" => {
+                        let handle = app.clone();
+                        defer_on_main_thread(app, move || {
+                            toggle_or_show_mini_window(&handle, None);
+                        });
+                    }
+                    "toggle_lightweight" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = handle.state::<AppState>();
+                            let _ = crate::commands::toggle_lightweight_mode_internal(&handle, &state)
+                                .await;
+                        });
+                    }
                     "toggle_tun" => {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -500,8 +807,7 @@ pub fn run() {
                         });
                     }
                     "quit" => {
-                        shutdown_cleanup(app);
-                        app.exit(0);
+                        trigger_shutdown_and_exit(app);
                     }
                     _ => {}
                 })
@@ -701,16 +1007,36 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Focused(false) if window.label() == "mini" => {
+                let app = window.app_handle().clone();
+                let state = app.state::<AppState>();
+                record_mini_blur(&state);
+                let pinned = state.mini_view_pinned.load(Ordering::Relaxed);
+                let active = state.mini_view_active.load(Ordering::SeqCst);
+                if !pinned && active {
+                    defer_on_main_thread(&app.clone(), move || {
+                        close_or_hide_mini_window(&app);
+                    });
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
                 let state = app.state::<AppState>();
                 let destroy_on_close = state.destroy_window_on_close.load(Ordering::Relaxed);
+                if window.label() == "mini" {
+                    state.mini_view_active.store(false, Ordering::SeqCst);
+                }
                 if !destroy_on_close {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
+            WindowEvent::Destroyed if window.label() == "mini" => {
+                let state = window.app_handle().state::<AppState>();
+                state.mini_view_active.store(false, Ordering::SeqCst);
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while building ClearLink application");

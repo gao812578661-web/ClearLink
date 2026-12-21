@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::core::{
     clash_api,
@@ -1179,10 +1179,13 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, Str
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
     if settings.mixed_port < 1024 {
         return Err("本地混合代理端口必须在 1024 ~ 65535 之间".to_string());
+    }
+    if settings.tray_click_action != "main" {
+        settings.tray_click_action = "mini".to_string();
     }
 
     let _profile_guard = state.profile_op_lock.lock().await;
@@ -1264,6 +1267,9 @@ pub async fn save_settings(
         state
             .auto_fallback_node
             .store(settings.auto_fallback_node, Ordering::Relaxed);
+        state
+            .tray_click_opens_mini
+            .store(settings.tray_click_action != "main", Ordering::Relaxed);
         (prev, cold, hot, was_on, creds)
     };
 
@@ -1286,6 +1292,9 @@ pub async fn save_settings(
                 state
                     .auto_fallback_node
                     .store(old_settings.auto_fallback_node, Ordering::Relaxed);
+                state
+                    .tray_click_opens_mini
+                    .store(old_settings.tray_click_action != "main", Ordering::Relaxed);
             }
             let _ = persist_settings(&old_settings);
             let mut rollback_note = String::new();
@@ -1343,6 +1352,9 @@ pub async fn save_settings(
                 state
                     .auto_fallback_node
                     .store(old_settings.auto_fallback_node, Ordering::Relaxed);
+                state
+                    .tray_click_opens_mini
+                    .store(old_settings.tray_click_action != "main", Ordering::Relaxed);
                 refresh_child_alive(&mut guard);
                 let cur_creds = match (&guard.controller_addr, &guard.controller_secret) {
                     (Some(a), Some(s)) if guard.child.is_some() => Some((a.clone(), s.clone())),
@@ -1369,6 +1381,7 @@ pub async fn save_settings(
 
     crate::apply_theme_icons(&app, &settings.theme, &settings.icon_style);
     crate::sync_tray_menu(&app, &state).await;
+    let _ = app.emit("clearlink://settings-updated", ());
 
     Ok(settings)
 }
@@ -1960,4 +1973,67 @@ pub async fn install_app_update(
     });
 
     Ok(version)
+}
+
+pub async fn toggle_lightweight_mode_internal(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<bool, String> {
+    let next_enabled = {
+        let mut guard = state.inner.lock().await;
+        let mut next = guard.settings.clone();
+        next.destroy_window_on_close = !next.destroy_window_on_close;
+        persist_settings(&next)?;
+        let val = next.destroy_window_on_close;
+        guard.settings = next;
+        state.destroy_window_on_close.store(val, Ordering::Relaxed);
+        val
+    };
+    crate::sync_tray_menu(app, state).await;
+    let _ = app.emit("clearlink://settings-updated", ());
+    Ok(next_enabled)
+}
+
+#[tauri::command]
+pub async fn toggle_lightweight_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    toggle_lightweight_mode_internal(&app, &state).await
+}
+
+#[tauri::command]
+pub fn open_main_window(app: AppHandle) {
+    let handle = app.clone();
+    crate::defer_on_main_thread(&app, move || {
+        crate::close_or_hide_mini_window(&handle);
+        crate::show_or_recreate_main_window(&handle);
+    });
+}
+
+#[tauri::command]
+pub fn hide_mini_window(app: AppHandle) {
+    let handle = app.clone();
+    crate::defer_on_main_thread(&app, move || {
+        crate::close_or_hide_mini_window(&handle);
+    });
+}
+
+#[tauri::command]
+pub fn set_mini_pinned(app: AppHandle, state: State<'_, AppState>, pinned: bool) -> bool {
+    state.mini_view_pinned.store(pinned, Ordering::Relaxed);
+    if let Some(win) = app.get_webview_window("mini") {
+        let _ = win.set_always_on_top(pinned);
+    }
+    pinned
+}
+
+#[tauri::command]
+pub fn get_mini_pinned(state: State<'_, AppState>) -> bool {
+    state.mini_view_pinned.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    crate::trigger_shutdown_and_exit(&app);
 }
