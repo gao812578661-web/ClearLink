@@ -194,7 +194,7 @@ export const Settings: React.FC<SettingsProps> = ({
       items: [
         {
           key: "enableTun",
-          title: "开启 TUN 虚拟网卡模式（gVisor）",
+          title: "开启 TUN 虚拟网卡模式（Mixed 混合栈）",
           desc: "接管终端、游戏与全部软件流量（需管理员权限运行 Shadowrocket）",
         },
         {

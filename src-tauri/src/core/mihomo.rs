@@ -229,12 +229,13 @@ pub fn build_runtime_yaml(
     let tun_yaml = if tun_active && settings.bypass_lan {
         r#"
 enable: true
-stack: gvisor
+stack: mixed
 device: ClearLinkTun
 auto-route: true
 auto-detect-interface: true
 dns-hijack:
   - any:53
+  - tcp://any:53
 mtu: 1500
 strict-route: false
 route-exclude-address:
@@ -249,12 +250,13 @@ route-exclude-address:
     } else if tun_active {
         r#"
 enable: true
-stack: gvisor
+stack: mixed
 device: ClearLinkTun
 auto-route: true
 auto-detect-interface: true
 dns-hijack:
   - any:53
+  - tcp://any:53
 mtu: 1500
 strict-route: false
 "#
@@ -1356,6 +1358,15 @@ mod tests {
         )
         .unwrap();
         let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(doc["tun"]["stack"].as_str(), Some("mixed"));
+        let hijack: Vec<&str> = doc["tun"]["dns-hijack"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(hijack.contains(&"any:53"));
+        assert!(hijack.contains(&"tcp://any:53"));
         let excludes = doc["tun"]["route-exclude-address"].as_sequence().unwrap();
         let cidrs: Vec<&str> = excludes.iter().filter_map(|v| v.as_str()).collect();
         assert!(cidrs.contains(&"192.168.0.0/16"));
@@ -1373,6 +1384,7 @@ mod tests {
         )
         .unwrap();
         let doc_no: serde_yaml::Value = serde_yaml::from_str(&out_no_bypass).unwrap();
+        assert_eq!(doc_no["tun"]["stack"].as_str(), Some("mixed"));
         assert!(doc_no["tun"]["route-exclude-address"].is_null());
     }
 

@@ -336,7 +336,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </div>
                   <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
                     {status?.isAdmin
-                      ? "gVisor 全机接管 · 无需开系统代理"
+                      ? "Mixed 混合栈全机接管 · 无需开系统代理"
                       : "需管理员权限才能建立虚拟网卡"}
                   </div>
                 </div>
