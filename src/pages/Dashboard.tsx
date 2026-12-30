@@ -204,9 +204,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
             <div>
-              <div className="text-[13px] font-semibold">尚未检测到 mihomo 代理内核</div>
+              <div className="text-[13px] font-semibold">未检测到 mihomo 内核</div>
               <div className="text-[12px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                点击右侧按钮可自动从 GitHub Releases 下载官方 mihomo 内核到应用安全目录，或在「安全设置」中指定本地 mihomo.exe。
+                可自动下载安装，或在「安全设置」指定本地路径。
               </div>
             </div>
           </div>
@@ -228,14 +228,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="mac-card p-5 flex flex-col justify-between gap-3.5">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <div className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                代理控制台
-              </div>
-              <div className="text-[20px] font-semibold tracking-tight mt-1 flex items-center gap-2.5">
-                {status?.running ? "内核已保护本地流量" : "代理引擎待命"}
+              <div className="text-[20px] font-semibold tracking-tight flex items-center gap-2.5">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    status?.running ? "bg-emerald-500 animate-pulse" : "bg-zinc-400"
+                  }`}
+                />
+                <span>{status?.running ? "运行中" : "已停止"}</span>
               </div>
               <div className="text-[12px] mt-1 truncate" style={{ color: "var(--text-secondary)" }}>
-                当前配置：{status?.activeProfileName ?? "暂无激活订阅（可在订阅配置一键创建演示或导入）"}
+                {status?.activeProfileName ?? "暂无激活订阅"}
                 {status?.coreVersion ? ` · ${status.coreVersion}` : ""}
               </div>
             </div>
@@ -324,20 +326,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
               }}
             >
               {/* TUN Mode Toggle */}
-              <div className="swift-row px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div
+                title={
+                  status?.isAdmin
+                    ? "gVisor 全机接管 · 无需开系统代理"
+                    : "需管理员权限才能建立虚拟网卡"
+                }
+                className="swift-row px-3.5 py-2.5 flex items-center justify-between gap-3"
+              >
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium flex items-center gap-1.5">
                     TUN 虚拟网卡
-                    {status?.isAdmin && (
+                    {status?.isAdmin ? (
                       <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-500 font-semibold">
                         ADMIN
                       </span>
+                    ) : (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-500 font-semibold">
+                        需管理员
+                      </span>
                     )}
-                  </div>
-                  <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
-                    {status?.isAdmin
-                      ? "gVisor 全机接管 · 无需开系统代理"
-                      : "需管理员权限才能建立虚拟网卡"}
                   </div>
                 </div>
                 <button
@@ -354,12 +362,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
 
               {/* System Proxy Toggle */}
-              <div className="swift-row px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div
+                title={`127.0.0.1:${status?.mixedPort ?? 8080}（退出自动还原）`}
+                className="swift-row px-3.5 py-2.5 flex items-center justify-between gap-3"
+              >
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium">系统代理接管</div>
-                  <div className="text-[11px] truncate" style={{ color: "var(--text-secondary)" }}>
-                    127.0.0.1:{status?.mixedPort ?? 8080}（退出自动还原）
-                  </div>
                 </div>
                 <button
                   type="button"
@@ -536,7 +544,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}
                   >
                     <span className="truncate">
-                      {groupTypeLabel(currentGroup.groupType)}策略组由测速自动决定
+                      {groupTypeLabel(currentGroup.groupType)} · 自动优选
                     </span>
                     {firstSelector && (
                       <button
@@ -556,7 +564,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 className="p-3 rounded-xl text-[12px] flex items-center justify-between gap-3"
                 style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}
               >
-                <span>内核未启动，启动代理内核后可在此直接切换策略组与节点。</span>
+                <span>内核未启动</span>
                 <button
                   type="button"
                   onClick={() => onNavigate("proxies")}
@@ -673,8 +681,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               >
                 <span className="truncate">
                   {ipLoading
-                    ? "正在探测当前出口 IP 归属与运营商信息..."
-                    : ipError ?? "点击右上角「刷新 IP」探测当前实时出口地址"}
+                    ? "探测中..."
+                    : ipError ?? "待探测"}
                 </span>
               </div>
             )}
@@ -779,17 +787,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
               安全可靠性检查
             </div>
             <div className="flex items-center justify-between gap-2" style={{ color: "var(--text-secondary)" }}>
-              <span className="shrink-0">控制端口回环隔离</span>
+              <span className="shrink-0">控制端口</span>
               <span className="text-emerald-500 font-medium truncate">127.0.0.1 + Token</span>
             </div>
             <div className="flex items-center justify-between gap-2" style={{ color: "var(--text-secondary)" }}>
-              <span className="shrink-0">加密 DNS 防泄露</span>
+              <span className="shrink-0">加密 DNS</span>
               <span className={`truncate ${status?.dohEnabled ? "text-emerald-500 font-medium" : "text-amber-500"}`}>
                 {status?.dohEnabled ? "DoH + Fake-IP" : "未开启"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2" style={{ color: "var(--text-secondary)" }}>
-              <span className="shrink-0">远程遥测与数据上报</span>
+              <span className="shrink-0">遥测上报</span>
               <span className="text-emerald-500 font-medium shrink-0">0 上报</span>
             </div>
           </div>

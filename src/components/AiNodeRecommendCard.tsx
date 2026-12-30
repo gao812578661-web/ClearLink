@@ -100,25 +100,44 @@ export const AiNodeRecommendCard: React.FC<AiNodeRecommendCardProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5" />
           </div>
-          <div className="min-w-0">
-            <div className="text-[12px] font-semibold flex items-center gap-1.5">
-              <span>Google / Gemini / AI 友好节点推荐</span>
-              <span
-                className="text-[10px] px-1.5 py-0.2 rounded font-medium"
-                style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}
-              >
-                {recommendGroup.name}
-              </span>
-            </div>
-            <div className="text-[11px] truncate" style={{ color: "var(--text-tertiary)" }}>
+          <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+            <span className="text-[12px] font-semibold">AI 友好节点推荐</span>
+            <span
+              className="text-[10px] px-1.5 py-0.2 rounded font-medium"
+              style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}
+            >
+              {recommendGroup.name}
+            </span>
+            <span
+              title={
+                probingGoogle
+                  ? `正在实测 ${candidateNodes.length} 个候选节点的 Google 204、Gemini 连通、AI API 与双包稳定性...`
+                  : probedInCandidatesCount > 0
+                  ? `已实测 ${probedInCandidatesCount} 个候选节点（含 googleapis 真实 API 与抖动检测${
+                      latestProbedTimeLabel ? ` · ${latestProbedTimeLabel} 实测` : ""
+                    }）`
+                  : "基于地区、协议稳定性与历史 IP 评分初筛 · 点击「实测优选」验证真实 AI API"
+              }
+              className="text-[10px] px-1.5 py-0.2 rounded-full font-medium tabular-nums"
+              style={{
+                backgroundColor: probingGoogle
+                  ? "var(--accent-soft)"
+                  : probedInCandidatesCount > 0
+                  ? "rgba(40, 205, 65, 0.14)"
+                  : "var(--bg-subtle)",
+                color: probingGoogle
+                  ? "var(--accent)"
+                  : probedInCandidatesCount > 0
+                  ? "#28cd41"
+                  : "var(--text-tertiary)",
+              }}
+            >
               {probingGoogle
-                ? `正在实测 ${candidateNodes.length} 个候选节点的 Google 204、Gemini 连通、AI API 与双包稳定性...`
+                ? "实测中..."
                 : probedInCandidatesCount > 0
-                ? `已实测 ${probedInCandidatesCount} 个候选节点（含 googleapis 真实 API 与抖动检测${
-                    latestProbedTimeLabel ? ` · ${latestProbedTimeLabel} 实测` : ""
-                  }）`
-                : "基于地区、协议稳定性与历史 IP 评分初筛 · 点击「实测优选」验证真实 AI API"}
-            </div>
+                ? `已实测 ${probedInCandidatesCount} 个${latestProbedTimeLabel ? ` · ${latestProbedTimeLabel}` : ""}`
+                : "待实测"}
+            </span>
           </div>
         </div>
 
@@ -188,14 +207,14 @@ export const AiNodeRecommendCard: React.FC<AiNodeRecommendCardProps> = ({
               color: "var(--text-secondary)",
             }}
           >
-            <span>当前策略组未检测到美区节点（「仅美区」模式下不混排其他地区节点）</span>
+            <span>无美区节点</span>
             <button
               type="button"
               onClick={() => onChangeRegionPref("all")}
               className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer hover:opacity-85"
               style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
             >
-              切换至全区综合 →
+              切至全区 →
             </button>
           </div>
         ) : (

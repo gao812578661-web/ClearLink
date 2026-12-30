@@ -389,11 +389,11 @@ export const AppChains: React.FC<AppChainsProps> = ({
 
   if (!coreRunning) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
+      <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-2">
         <GitBranch className="w-10 h-10 opacity-40" />
-        <div className="text-[16px] font-semibold">实时链路拓扑待命</div>
-        <p className="text-[13px] max-w-md" style={{ color: "var(--text-secondary)" }}>
-          启动内核后，Shadowrocket 将在此以可视化连线实时绘制「本地应用 ── 命中规则 ── 出口节点 ── 目标站点」全部链路流向。
+        <div className="text-[16px] font-semibold">内核未启动</div>
+        <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          启动内核后实时显示应用链路拓扑。
         </p>
       </div>
     );
@@ -419,15 +419,15 @@ export const AppChains: React.FC<AppChainsProps> = ({
           </div>
           <div className="flex items-center gap-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-[#0a84ff]" /> 代理节点
+              <span className="w-2 h-2 rounded-full bg-[#0a84ff]" /> 代理
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-[#30d158]" /> 直连 DIRECT
+              <span className="w-2 h-2 rounded-full bg-[#30d158]" /> 直连
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-[#ff453a]" /> 拦截 REJECT
+              <span className="w-2 h-2 rounded-full bg-[#ff453a]" /> 拦截
             </span>
-            <span>· 活跃 {graph.totalFiltered} 条连接</span>
+            <span>· 活跃 {graph.totalFiltered} 条</span>
           </div>
         </div>
 
@@ -478,10 +478,7 @@ export const AppChains: React.FC<AppChainsProps> = ({
         {graph.totalFiltered === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
             <GitBranch className="w-9 h-9 opacity-30" />
-            <div className="text-[14px] font-medium">暂无活跃连接连线</div>
-            <div className="text-[12px]" style={{ color: "var(--text-tertiary)" }}>
-              打开浏览器或任何联网应用后，节点与贝塞尔流量连线将实时出现；悬停或点击任意节点可聚焦整条链路。
-            </div>
+            <div className="text-[14px] font-medium">暂无活跃连接</div>
           </div>
         ) : (
           <div

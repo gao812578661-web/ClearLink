@@ -162,10 +162,10 @@ export const Proxies: React.FC<ProxiesProps> = ({
 
   if (!coreRunning) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
-        <div className="text-[16px] font-semibold">代理内核尚未启动</div>
-        <p className="text-[13px] max-w-md" style={{ color: "var(--text-secondary)" }}>
-          请在「概览仪表」启动内核并激活一份订阅配置，即可在此查看全部策略组、切换落地节点与并发测速。
+      <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-2">
+        <div className="text-[16px] font-semibold">内核未启动</div>
+        <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          请在「概览仪表」启动内核并激活订阅。
         </p>
       </div>
     );
@@ -329,7 +329,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
           {activeGroup.groupType !== "Selector" && (
             <div className="flex items-center gap-2 text-[11px]">
               <span style={{ color: "var(--text-tertiary)" }}>
-                自动策略组只读展示，由内核自动测速优选
+                自动测速组
               </span>
               {firstSelector && (
                 <button
@@ -338,7 +338,7 @@ export const Proxies: React.FC<ProxiesProps> = ({
                   className="font-semibold hover:underline cursor-pointer"
                   style={{ color: "var(--accent)" }}
                 >
-                  切回手动组 ({firstSelector.name}) →
+                  切换手动组 ({firstSelector.name}) →
                 </button>
               )}
             </div>

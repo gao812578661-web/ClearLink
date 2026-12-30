@@ -83,15 +83,26 @@ export const Rules: React.FC<RulesProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <ListFilter className="w-4.5 h-4.5 text-[#007aff]" />
-            <div>
-              <div className="text-[14px] font-semibold">
-                分流规则明细（共 {rules.length} 条）
-              </div>
-              <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                {coreRunning
-                  ? "数据来源：运行中的 mihomo 内核实时规则引擎"
-                  : `数据来源：当前激活配置「${activeProfileName ?? "未激活"}」静态解析预览`}
-              </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[14px] font-semibold tabular-nums">
+                分流规则 · {rules.length} 条
+              </span>
+              <span
+                title={
+                  coreRunning
+                    ? "数据来源：运行中的 mihomo 内核实时规则引擎"
+                    : `数据来源：当前激活配置「${activeProfileName ?? "未激活"}」静态解析预览`
+                }
+                className="text-[10px] px-2 py-0.5 rounded-full font-medium cursor-help"
+                style={{
+                  backgroundColor: coreRunning
+                    ? "rgba(40, 205, 65, 0.14)"
+                    : "var(--bg-subtle)",
+                  color: coreRunning ? "#28cd41" : "var(--text-secondary)",
+                }}
+              >
+                {coreRunning ? "实时引擎" : "静态预览"}
+              </span>
             </div>
           </div>
 
@@ -207,8 +218,8 @@ export const Rules: React.FC<RulesProps> = ({
                 <tr>
                   <th className="py-2.5 px-4 w-16 font-medium">#</th>
                   <th className="py-2.5 px-4 w-44 font-medium">规则类型</th>
-                  <th className="py-2.5 px-4 font-medium">匹配内容（Payload）</th>
-                  <th className="py-2.5 px-4 w-48 font-medium text-right">命中策略出口</th>
+                  <th className="py-2.5 px-4 font-medium">匹配内容</th>
+                  <th className="py-2.5 px-4 w-48 font-medium text-right">出口策略</th>
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: "var(--border-hairline)" }}>

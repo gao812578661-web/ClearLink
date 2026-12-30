@@ -99,14 +99,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onDoubleClick={handleTopDoubleClick}
           className="h-[52px] flex items-center px-1.5"
         >
-          <div className="traffic-lights flex items-center gap-2 shrink-0">
+          <div className="traffic-lights flex items-center shrink-0">
             <button
               type="button"
               onClick={() => winClose()}
               title="隐藏到托盘（低内存模式）"
-              className="tl-dot w-3 h-3 rounded-full bg-[#ff5f57] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
+              className="tl-dot rounded-full bg-[#ff5f57] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
             >
-              <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#4d0000]" strokeWidth="1.5" fill="none">
+              <svg viewBox="0 0 8 8" className="tl-glyph stroke-[#4d0000]" strokeWidth="1.5" fill="none">
                 <path d="M1.8 1.8 L6.2 6.2 M6.2 1.8 L1.8 6.2" />
               </svg>
             </button>
@@ -114,9 +114,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => winMinimize()}
               title="最小化"
-              className="tl-dot w-3 h-3 rounded-full bg-[#febc2e] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
+              className="tl-dot rounded-full bg-[#febc2e] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
             >
-              <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#664100]" strokeWidth="1.5" fill="none">
+              <svg viewBox="0 0 8 8" className="tl-glyph stroke-[#664100]" strokeWidth="1.5" fill="none">
                 <path d="M1.5 4 L6.5 4" />
               </svg>
             </button>
@@ -124,9 +124,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => winToggleMaximize()}
               title="缩放窗口"
-              className="tl-dot w-3 h-3 rounded-full bg-[#28c840] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
+              className="tl-dot rounded-full bg-[#28c840] border border-black/15 flex items-center justify-center cursor-pointer active:brightness-90 transition-colors"
             >
-              <svg viewBox="0 0 8 8" className="tl-glyph w-2 h-2 stroke-[#004d0c]" strokeWidth="1.4" fill="none">
+              <svg viewBox="0 0 8 8" className="tl-glyph stroke-[#004d0c]" strokeWidth="1.4" fill="none">
                 <path d="M2 5.2 L5.2 2 M3.2 2 L5.5 2 L5.5 4.3" />
               </svg>
             </button>
@@ -144,9 +144,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="leading-tight">
             <div className="text-[13.5px] font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>
               Shadowrocket
-            </div>
-            <div className="text-[10.5px]" style={{ color: "var(--text-tertiary)" }}>
-              纯净链路代理
             </div>
           </div>
         </div>
@@ -170,13 +167,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => onSelect(item.id)}
-                      className="w-full flex items-center justify-between px-2.5 py-[7px] rounded-[7px] text-[13px] transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      className="relative w-full flex items-center justify-between px-2.5 py-[7px] rounded-[8px] text-[13px] transition-colors cursor-pointer hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
                       style={{
                         backgroundColor: active ? "var(--accent-soft)" : undefined,
                         color: active ? "var(--accent)" : "var(--text-secondary)",
                         fontWeight: active ? 600 : 500,
                       }}
                     >
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full"
+                          style={{ backgroundColor: "var(--accent)" }}
+                        />
+                      )}
                       <span className="flex items-center gap-2.5">
                         <Icon className="w-4 h-4 shrink-0" />
                         <span>{item.label}</span>
@@ -307,7 +311,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                   <div>
                     {activeProfile.sourceType === "remote"
-                      ? "点击刷新拉取流量信息"
+                      ? "待刷新流量"
                       : "本地 YAML 配置"}
                   </div>
                 </div>

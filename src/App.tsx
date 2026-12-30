@@ -31,13 +31,13 @@ import type {
 } from "./types";
 
 const PAGE_TITLES: Record<PageId, { title: string; subtitle: string }> = {
-  dashboard: { title: "概览仪表", subtitle: "代理运行态、安全隔离与即时出口指标" },
-  proxies: { title: "代理节点", subtitle: "策略分组切换与并发延迟测速" },
-  chains: { title: "应用链路", subtitle: "全画布可视化连线追踪进程到目标节点流向" },
-  rules: { title: "规则分流", subtitle: "查看当前订阅与内核生效的域名/IP 路由规则" },
-  purity: { title: "IP 纯净度", subtitle: "多源风控评分、IP 属性与泄露核验" },
-  profiles: { title: "订阅配置", subtitle: "右键管理、YAML 编辑与安全校验" },
-  settings: { title: "安全设置", subtitle: "DoH 防泄露、TUN 网卡、自启与隐私控制" },
+  dashboard: { title: "概览仪表", subtitle: "" },
+  proxies: { title: "代理节点", subtitle: "" },
+  chains: { title: "应用链路", subtitle: "" },
+  rules: { title: "规则分流", subtitle: "" },
+  purity: { title: "IP 纯净度", subtitle: "" },
+  profiles: { title: "订阅配置", subtitle: "" },
+  settings: { title: "安全设置", subtitle: "" },
 };
 
 const EMPTY_STREAM: ClashConnectionsStream = {

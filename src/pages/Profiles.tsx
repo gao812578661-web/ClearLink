@@ -302,17 +302,15 @@ export const Profiles: React.FC<ProfilesProps> = ({
               />
             </>
           ) : (
-            <div className="md:col-span-3 text-[12px] flex items-center" style={{ color: "var(--text-secondary)" }}>
-              在下方粘贴完整的 Clash YAML 配置内容，或直接将 .yaml / .yml 文件拖入此卡片（保存前自动校验）
-            </div>
+            <div className="md:col-span-3" />
           )}
           <button
             type="submit"
             disabled={busy}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+            className="swift-btn-prominent inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            {busy ? "校验导入中..." : "导入并校验"}
+            {busy ? "校验中..." : "导入并校验"}
           </button>
         </div>
 
@@ -321,23 +319,18 @@ export const Profiles: React.FC<ProfilesProps> = ({
             value={yamlText}
             onChange={(e) => setYamlText(e.target.value)}
             rows={5}
-            placeholder="proxies:&#10;  - name: ..."
+            placeholder="粘贴 YAML 内容，或将 .yaml / .yml 文件拖入此卡片（保存前自动校验）"
             className="w-full p-3 rounded-xl border text-[12px] font-mono bg-transparent outline-none"
             style={{ borderColor: "var(--border-strong)" }}
           />
         )}
       </form>
 
-      {/* Hint */}
-      <div className="text-[11px] px-1" style={{ color: "var(--text-tertiary)" }}>
-        提示：左键点击卡片切换配置，<strong>右键点击卡片</strong>可打开完整操作菜单；也支持将本地 <code>.yaml</code> / <code>.yml</code> 文件直接拖入上方导入区。
-      </div>
-
       {/* Profile List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {profiles.length === 0 ? (
           <div className="mac-card p-8 md:col-span-2 text-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
-            尚未导入任何订阅配置。你可以粘贴 Clash 订阅 URL，或先点击上方「生成安全直连示例」。
+            暂无订阅配置
           </div>
         ) : (
           profiles.map((p) => {
@@ -637,37 +630,32 @@ export const Profiles: React.FC<ProfilesProps> = ({
               className="flex-1 w-full p-4 bg-transparent outline-none font-mono text-[12px] leading-relaxed resize-none selectable"
             />
             <div
-              className="px-4 py-3 border-t flex items-center justify-between text-[12px]"
+              className="px-4 py-3 border-t flex flex-wrap items-center justify-end gap-2 text-[12px]"
               style={{ borderColor: "var(--border-hairline)" }}
             >
-              <span style={{ color: "var(--text-tertiary)" }}>
-                保存时将自动做 YAML 校验；若是当前激活配置且内核运行中，会自动平滑重载。
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditorTarget(null)}
-                  className="px-3.5 py-1.5 rounded-xl border cursor-pointer"
-                  style={{ borderColor: "var(--border-hairline)" }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    const t = editorTarget;
-                    const ok = await onSaveContent(t.profile.id, t.content);
-                    if (ok) {
-                      setEditorTarget(null);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  保存配置
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setEditorTarget(null)}
+                className="swift-btn px-3.5 py-1.5 rounded-xl cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                title="保存时自动校验 YAML；激活配置且运行中将平滑重载"
+                onClick={async () => {
+                  const t = editorTarget;
+                  const ok = await onSaveContent(t.profile.id, t.content);
+                  if (ok) {
+                    setEditorTarget(null);
+                  }
+                }}
+                className="swift-btn-prominent inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                保存配置
+              </button>
             </div>
           </div>
         </div>
@@ -718,24 +706,23 @@ export const Profiles: React.FC<ProfilesProps> = ({
                 className="rounded accent-[#007aff]"
               />
               <span style={{ color: "var(--text-secondary)" }}>
-                保存后立即拉取并校验新订阅（失败不会覆盖原有效配置）
+                保存后立即拉取并校验
               </span>
             </label>
-            <div className="flex justify-end gap-2 text-[12px]">
+            <div className="flex flex-wrap justify-end gap-2 text-[12px]">
               <button
                 type="button"
                 onClick={() => setUrlTarget(null)}
-                className="px-3.5 py-1.5 rounded-xl border cursor-pointer"
-                style={{ borderColor: "var(--border-hairline)" }}
+                className="swift-btn px-3.5 py-1.5 rounded-xl cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                className="swift-btn-prominent px-4 py-1.5 rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
               >
-                {busy ? "处理中..." : urlTarget.refreshNow ? "保存并更新" : "仅保存链接"}
+                {busy ? "处理中..." : urlTarget.refreshNow ? "保存并更新" : "保存链接"}
               </button>
             </div>
           </form>
@@ -773,19 +760,18 @@ export const Profiles: React.FC<ProfilesProps> = ({
               className="w-full px-3 py-2 rounded-xl border text-[13px] bg-transparent outline-none"
               style={{ borderColor: "var(--border-strong)" }}
             />
-            <div className="flex justify-end gap-2 text-[12px]">
+            <div className="flex flex-wrap justify-end gap-2 text-[12px]">
               <button
                 type="button"
                 onClick={() => setRenameTarget(null)}
-                className="px-3.5 py-1.5 rounded-xl border cursor-pointer"
-                style={{ borderColor: "var(--border-hairline)" }}
+                className="swift-btn px-3.5 py-1.5 rounded-xl cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={savingRename}
-                className="px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                className="swift-btn-prominent px-4 py-1.5 rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {savingRename ? "保存中..." : "确认保存"}
               </button>
@@ -849,7 +835,7 @@ export const Profiles: React.FC<ProfilesProps> = ({
 
             <label className="block space-y-1.5 text-[12px]">
               <span style={{ color: "var(--text-secondary)" }}>
-                自定义更新周期（小时，填 0 表示关闭自动更新）：
+                自定义周期（小时，0 关闭）
               </span>
               <input
                 type="number"
@@ -866,19 +852,18 @@ export const Profiles: React.FC<ProfilesProps> = ({
               />
             </label>
 
-            <div className="flex justify-end gap-2 text-[12px]">
+            <div className="flex flex-wrap justify-end gap-2 text-[12px]">
               <button
                 type="button"
                 onClick={() => setIntervalTarget(null)}
-                className="px-3.5 py-1.5 rounded-xl border cursor-pointer"
-                style={{ borderColor: "var(--border-hairline)" }}
+                className="swift-btn px-3.5 py-1.5 rounded-xl cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={savingInterval}
-                className="px-4 py-1.5 rounded-xl font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                className="swift-btn-prominent px-4 py-1.5 rounded-xl font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {savingInterval ? "保存中..." : "保存计划"}
               </button>

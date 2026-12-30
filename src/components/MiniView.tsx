@@ -47,6 +47,7 @@ const MODES: { id: ProxyMode; label: string }[] = [
 
 const GOOGLE_PROBES_CACHE_KEY = "sr_google_probes_cache";
 const GOOGLE_PROBES_CACHE_TTL_MS = 30 * 60 * 1000;
+const MINI_AUTO_DELAY_COOLDOWN_MS = 180_000;
 
 function readGoogleProbesCache(
   profileId: string | null | undefined
@@ -129,6 +130,9 @@ export const MiniView: React.FC = () => {
   const errorTimerRef = useRef<number | undefined>(undefined);
   const activeProfileIdRef = useRef<string | null>(null);
   const nodeMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastAutoDelayTsRef = useRef<number>(0);
+  const lastAutoDelayKeyRef = useRef<string>("");
+  const autoDelayInFlightRef = useRef<boolean>(false);
 
   const showError = useCallback((msg: string) => {
     setError(msg);
@@ -423,6 +427,8 @@ export const MiniView: React.FC = () => {
 
   const handleTestGroupDelays = async () => {
     if (!status?.running || !primaryGroup || testingGroup) return;
+    lastAutoDelayTsRef.current = Date.now();
+    lastAutoDelayKeyRef.current = `${status.activeProfileId ?? ""}:${primaryGroup.name}:${activeChain.leafName ?? ""}`;
     setTestingGroup(true);
     try {
       await api.testGroupDelays(primaryGroup.name);
@@ -435,6 +441,56 @@ export const MiniView: React.FC = () => {
       if (mountedRef.current) setTestingGroup(false);
     }
   };
+
+  // Cooldown-gated silent group delay test when Mini window opens/shows
+  useEffect(() => {
+    if (
+      !isTauriEnv() ||
+      !docVisible ||
+      !status?.running ||
+      !primaryGroup ||
+      testingGroup ||
+      busy !== null ||
+      autoDelayInFlightRef.current
+    ) {
+      return;
+    }
+    const key = `${status.activeProfileId ?? ""}:${primaryGroup.name}:${activeChain.leafName ?? ""}`;
+    const leafDelayVal = activeChain.leafNode?.delay ?? null;
+    const keyChanged = lastAutoDelayKeyRef.current !== key;
+    const cooldownElapsed = Date.now() - lastAutoDelayTsRef.current >= MINI_AUTO_DELAY_COOLDOWN_MS;
+    const shouldRun = (keyChanged && leafDelayVal === null) || cooldownElapsed;
+    if (!shouldRun) return;
+
+    autoDelayInFlightRef.current = true;
+    lastAutoDelayTsRef.current = Date.now();
+    lastAutoDelayKeyRef.current = key;
+    setTestingGroup(true);
+    void (async () => {
+      try {
+        await api.testGroupDelays(primaryGroup.name);
+        if (mountedRef.current) {
+          setProxies(await api.getProxies());
+        }
+      } catch {
+        // silent background test on mini open
+      } finally {
+        autoDelayInFlightRef.current = false;
+        if (mountedRef.current) {
+          setTestingGroup(false);
+        }
+      }
+    })();
+  }, [
+    docVisible,
+    status?.running,
+    status?.activeProfileId,
+    primaryGroup,
+    activeChain.leafName,
+    activeChain.leafNode?.delay,
+    testingGroup,
+    busy,
+  ]);
 
   const handleProbeGoogle = async () => {
     if (!status?.running || candidateNodes.length === 0 || probingGoogle) return;

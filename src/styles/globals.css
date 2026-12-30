@@ -82,6 +82,10 @@
   }
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .mac-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-hairline);
@@ -255,10 +259,54 @@
   background: rgba(128, 128, 128, 0.48);
 }
 
-/* Traffic light glyph hover & unfocused behavior */
+/* Traffic light scaling, hit area, hover glyph & unfocused behavior */
+.traffic-lights {
+  gap: 8px;
+}
+.traffic-lights .tl-dot {
+  position: relative;
+  width: 12px;
+  height: 12px;
+}
+.traffic-lights .tl-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
 .traffic-lights .tl-glyph {
+  width: 8px;
+  height: 8px;
   opacity: 0;
   transition: opacity 0.12s ease;
+}
+@media (min-width: 1560px) and (min-height: 940px) {
+  .traffic-lights {
+    gap: 10px;
+  }
+  .traffic-lights .tl-dot {
+    width: 15px;
+    height: 15px;
+  }
+  .traffic-lights .tl-dot::after {
+    inset: -4px;
+  }
+  .traffic-lights .tl-glyph {
+    width: 9.5px;
+    height: 9.5px;
+  }
+}
+@media (min-width: 2100px) and (min-height: 1120px) {
+  .traffic-lights {
+    gap: 11px;
+  }
+  .traffic-lights .tl-dot {
+    width: 16px;
+    height: 16px;
+  }
+  .traffic-lights .tl-glyph {
+    width: 10px;
+    height: 10px;
+  }
 }
 .traffic-lights:hover .tl-glyph {
   opacity: 0.78;

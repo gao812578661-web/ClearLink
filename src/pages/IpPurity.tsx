@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ShieldCheck,
-  ShieldAlert,
   RefreshCw,
   CheckCircle2,
   XCircle,
@@ -10,6 +9,7 @@ import {
   Server,
   Copy,
   Check,
+  Info,
 } from "lucide-react";
 import type {
   GoogleNodeProbe,
@@ -285,10 +285,7 @@ export const IpPurity: React.FC<IpPurityProps> = ({
         <div>
           <div className="text-[15px] font-semibold flex items-center gap-2">
             <ShieldCheck className="w-4.5 h-4.5 text-[#007aff]" />
-            IP 纯净度与泄露体检中心
-          </div>
-          <div className="text-[12px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-            强制经由代理出口进行多源风控交叉检测，并可选对比直连 IP 排查分流或 DNS 泄露。
+            IP 纯净度与泄露体检
           </div>
         </div>
 
@@ -300,28 +297,25 @@ export const IpPurity: React.FC<IpPurityProps> = ({
               onChange={(e) => setCompareDirect(e.target.checked)}
               className="accent-[#007aff] w-3.5 h-3.5"
             />
-            <span style={{ color: "var(--text-secondary)" }}>同时对比直连 IP</span>
+            <span style={{ color: "var(--text-secondary)" }}>对比直连 IP</span>
           </label>
           <button
             type="button"
             disabled={busy}
             onClick={handleTriggerCheck}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-semibold text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+            className="swift-btn-prominent inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
-            {busy ? "正在多源检测..." : "开始深度体检"}
+            {busy ? "检测中..." : "开始深度体检"}
           </button>
         </div>
       </div>
 
       {!activeReport ? (
         <>
-          <div className="mac-card p-10 text-center space-y-3">
+          <div className="mac-card p-10 text-center space-y-2">
             <ShieldCheck className="w-10 h-10 mx-auto opacity-35" />
             <div className="text-[15px] font-semibold">尚无检测记录</div>
-            <p className="text-[12px] max-w-md mx-auto" style={{ color: "var(--text-secondary)" }}>
-              点击右上角「开始深度体检」，ClearLink 会向多个独立风控与 IP 画像数据源并发请求，自动给出 0-100 纯净度评分。
-            </p>
           </div>
           {coreRunning && recommendGroup && (
             <AiNodeRecommendCard
@@ -451,7 +445,7 @@ export const IpPurity: React.FC<IpPurityProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={handleTriggerCheck}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium text-white bg-[#007aff] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                  className="swift-btn-prominent shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[12px] font-medium disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
                   立即重检
@@ -559,70 +553,89 @@ export const IpPurity: React.FC<IpPurityProps> = ({
           {/* Dual Scoring Rules & Deductions Comparison */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* General Rules Breakdown */}
-            <div className="mac-card p-5 flex flex-col justify-between gap-3">
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-semibold">通用 IP 纯净度扣分明细</span>
-                  <span className="font-mono text-[12px] font-bold" style={{ color: scoreColor(activeReport.score) }}>
-                    {activeReport.score} / 100
+            <div className="mac-card p-5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                  通用 IP 纯净度扣分明细
+                  <span
+                    title="规则权重：Tor (-45) · 滥用 (-25) · 直连警告 (-25) · 高欺诈分 (-20/-10) · 公开代理 (-18) · 商业机房 (-18) · VPN (-12)"
+                    className="inline-flex cursor-help"
+                    style={{ color: "var(--text-tertiary)" }}
+                  >
+                    <Info className="w-3.5 h-3.5" />
                   </span>
+                </span>
+                <span className="font-mono text-[12px] font-bold" style={{ color: scoreColor(activeReport.score) }}>
+                  {activeReport.score} / 100
+                </span>
+              </div>
+              {activeReport.generalDeductions && activeReport.generalDeductions.length > 0 ? (
+                <DeductionList items={activeReport.generalDeductions} emptyText="" />
+              ) : activeReport.score < 100 ? (
+                <div className="p-2.5 rounded-xl text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+                  旧版记录无逐条明细，重检即可查看。
                 </div>
-                {activeReport.generalDeductions && activeReport.generalDeductions.length > 0 ? (
-                  <DeductionList items={activeReport.generalDeductions} emptyText="" />
-                ) : activeReport.score < 100 ? (
-                  <div className="p-2.5 rounded-xl text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
-                    旧版记录未保存逐条扣分原因，重新点击「开始深度体检」即可查看完整扣分明细。
-                  </div>
-                ) : (
-                  <DeductionList items={[]} emptyText="全部通用风控项通过，无扣分" />
-                )}
-              </div>
-              <div className="text-[11px] pt-2 border-t leading-relaxed" style={{ borderColor: "var(--border-hairline)", color: "var(--text-tertiary)" }}>
-                规则权重：Tor (-45) · 滥用 (-25) · 直连警告 (-25) · 高欺诈分 (-20/-10) · 公开代理 (-18) · 商业机房 (-18) · VPN (-12)
-              </div>
+              ) : (
+                <DeductionList items={[]} emptyText="全部通用风控项通过，无扣分" />
+              )}
             </div>
 
             {/* Google / Gemini Rules Breakdown */}
-            <div className="mac-card p-5 flex flex-col justify-between gap-3">
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-semibold">Google 账号 & Gemini 风控扣分明细</span>
-                  {gg && (
-                    <span className="font-mono text-[12px] font-bold" style={{ color: scoreColor(gg.score) }}>
-                      {gg.score} / 100
-                    </span>
-                  )}
-                </div>
-                {gg ? (
-                  <>
-                    <DeductionList
-                      items={gg.deductions}
-                      emptyText="全部 Google / Gemini 风控项通过，无扣分"
-                    />
-                    <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      Gemini 判定：{gg.geminiNote}
-                    </div>
-                  </>
-                ) : (
-                  <div className="p-2.5 rounded-xl text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
-                    点击右上角「开始深度体检」后，将按 Gemini 地区支持、Google 实测连通、云机房 ASN、欺诈黑名单与多库漂移给出明细。
-                  </div>
+            <div className="mac-card p-5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                  Google 账号 & Gemini 风控扣分明细
+                  <span
+                    title="规则权重：Gemini受限区 (-40/封顶35) · Google拦截 (-30) · Gemini拦截 (-20) · Tor (-50) · 滥用 (-30) · Proxy (-22) · VPN (-15) · 机房 (-20)/云段 (-8) · 多库国家不一致 (-12) · 未开DoH (-8)"
+                    className="inline-flex cursor-help"
+                    style={{ color: "var(--text-tertiary)" }}
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                  </span>
+                </span>
+                {gg && (
+                  <span className="font-mono text-[12px] font-bold" style={{ color: scoreColor(gg.score) }}>
+                    {gg.score} / 100
+                  </span>
                 )}
               </div>
-              <div className="text-[11px] pt-2 border-t leading-relaxed" style={{ borderColor: "var(--border-hairline)", color: "var(--text-tertiary)" }}>
-                规则权重：Gemini受限区 (-40/封顶35) · Google拦截 (-30) · Gemini拦截 (-20) · Tor (-50) · 滥用 (-30) · Proxy (-22) · VPN (-15) · 机房 (-20)/云段 (-8) · 多库国家不一致 (-12) · 未开DoH (-8)
-              </div>
+              {gg ? (
+                <>
+                  <DeductionList
+                    items={gg.deductions}
+                    emptyText="全部 Google / Gemini 风控项通过，无扣分"
+                  />
+                  <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    Gemini 判定：{gg.geminiNote}
+                  </div>
+                </>
+              ) : (
+                <div className="p-2.5 rounded-xl text-[12px]" style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-secondary)" }}>
+                  重检后显示专项扣分明细。
+                </div>
+              )}
             </div>
           </div>
 
           {/* Multi-source Comparison Table */}
           <div className="mac-card overflow-hidden">
             <div
-              className="px-4 py-3 border-b text-[13px] font-semibold flex items-center gap-2"
+              className="px-4 py-3 border-b text-[13px] font-semibold flex items-center justify-between gap-2"
               style={{ borderColor: "var(--border-hairline)" }}
             >
-              <Server className="w-4 h-4 text-[#007aff]" />
-              多源风控交叉检测明细
+              <span className="flex items-center gap-2">
+                <Server className="w-4 h-4 text-[#007aff]" />
+                多源风控交叉检测明细
+              </span>
+              {skippedProviders.length > 0 && (
+                <span
+                  title={`已跳过未配置 API Key 的数据源：${skippedProviders.join(" / ")}（可在「安全设置」配置）`}
+                  className="text-[10px] px-2 py-0.5 rounded-full font-medium cursor-help"
+                  style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-tertiary)" }}
+                >
+                  已跳过 {skippedProviders.length} 个未配 Key
+                </span>
+              )}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[12px]">
@@ -684,14 +697,6 @@ export const IpPurity: React.FC<IpPurityProps> = ({
                 </tbody>
               </table>
             </div>
-            {skippedProviders.length > 0 && (
-              <div
-                className="px-4 py-2 border-t text-[11px]"
-                style={{ borderColor: "var(--border-hairline)", color: "var(--text-tertiary)" }}
-              >
-                已跳过未配置 API Key 的可选数据源：{skippedProviders.join(" / ")}（可在「安全设置」配置后启用）
-              </div>
-            )}
           </div>
 
           {/* History List */}
@@ -750,13 +755,6 @@ export const IpPurity: React.FC<IpPurityProps> = ({
           )}
         </>
       )}
-
-      <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-        <span>
-          提示：若需更高风控准确度，可在「安全设置」填入个人的 IPQualityScore / AbuseIPDB API Key，数据仅本地直连查询。
-        </span>
-      </div>
     </div>
   );
 };

@@ -41,15 +41,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       onDoubleClick={handleDoubleClick}
       className="h-[52px] shrink-0 swift-toolbar flex items-center justify-between gap-3 px-5 overflow-hidden select-none"
     >
-      <div className="flex items-baseline gap-2.5 min-w-0 pointer-events-none">
+      <div className="flex items-baseline gap-2.5 min-w-0 pointer-events-none" title={subtitle || undefined}>
         <h1 className="text-[15px] font-semibold tracking-tight shrink-0" style={{ color: "var(--text-primary)" }}>
           {title}
         </h1>
-        {subtitle && (
-          <span className="hidden 2xl:inline truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
-            {subtitle}
-          </span>
-        )}
       </div>
 
       {/* Security, IP Purity & Core Status Capsules */}
@@ -163,24 +158,32 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             }}
           >
             <RefreshCw className={`w-3 h-3 ${checkingPurity ? "animate-spin" : ""}`} />
-            {checkingPurity ? "体检中..." : "IP 纯净度 · 体检"}
+            {checkingPurity ? "体检中..." : "IP 体检"}
           </button>
         )}
 
         {status?.dohEnabled && (
           <span
-            className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium pointer-events-none shrink-0"
+            title="DoH + Fake-IP 防 DNS 泄露"
+            className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
             style={{
               backgroundColor: "var(--bg-subtle)",
               color: "var(--text-secondary)",
             }}
           >
             <ShieldCheck className="w-3 h-3 text-emerald-500" />
-            DoH 防泄露
+            DoH
           </span>
         )}
         <span
-          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium pointer-events-none shrink-0"
+          title={
+            status?.running
+              ? `内核运行中 · 代理端口 ${status.mixedPort}`
+              : status?.coreInstalled
+              ? "内核已就绪（未启动）"
+              : "尚未安装 mihomo 内核"
+          }
+          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
           style={{
             backgroundColor: status?.running ? "rgba(40, 205, 65, 0.12)" : "var(--bg-subtle)",
             color: status?.running ? "var(--success)" : "var(--text-secondary)",
@@ -192,15 +195,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             }`}
           />
           {status?.running ? (
-            <>
-              <span className="hidden lg:inline">{`内核运行中 · 端口 ${status.mixedPort}`}</span>
-              <span className="lg:hidden">{`运行中 · ${status.mixedPort}`}</span>
-            </>
+            <span className="font-mono tabular-nums">{`运行中 · ${status.mixedPort}`}</span>
           ) : status?.coreInstalled ? (
-            <>
-              <span className="hidden lg:inline">内核已就绪（未启动）</span>
-              <span className="lg:hidden">已就绪</span>
-            </>
+            <span>已就绪</span>
           ) : (
             "未安装内核"
           )}
