@@ -183,6 +183,9 @@ async fn start_core_once_locked(state: &AppState) -> Result<CoreStatus, String> 
         }
     };
 
+    let (mut runtime_yaml, geosite_degraded) =
+        mihomo::prepare_runtime_yaml_geodata(&runtime_yaml, None).await;
+
     let mut last_err = String::new();
     for attempt in 0..2 {
         let (mut child, logs) = match mihomo::spawn_mihomo(&core_path, &runtime_yaml).await {
@@ -200,6 +203,11 @@ async fn start_core_once_locked(state: &AppState) -> Result<CoreStatus, String> 
             Ok(ver) => {
                 if core_path == mihomo::managed_core_path() {
                     mihomo::cleanup_core_backup();
+                }
+                if geosite_degraded {
+                    tokio::spawn(async move {
+                        let _ = mihomo::download_geosite_dat(Some(sub_port)).await;
+                    });
                 }
                 let status = {
                     let mut guard = state.inner.lock().await;
@@ -223,8 +231,16 @@ async fn start_core_once_locked(state: &AppState) -> Result<CoreStatus, String> 
                 let _ = child.wait().await;
                 last_err = err;
                 if attempt == 0 && mihomo::is_geodata_error(&last_err) {
-                    mihomo::purge_corrupted_geodata();
+                    mihomo::purge_corrupted_geodata_for_error(&last_err);
                     continue;
+                }
+                if attempt == 0 && mihomo::is_geodata_download_error(&last_err) {
+                    if let Ok((degraded, true)) =
+                        mihomo::strip_missing_geosite_fallback_filter(&runtime_yaml)
+                    {
+                        runtime_yaml = degraded;
+                        continue;
+                    }
                 }
                 break;
             }
@@ -340,13 +356,18 @@ pub async fn validate_and_reload_candidate_yaml(
         Some(sub_port),
     )?;
 
+    let (runtime_yaml, _) = mihomo::prepare_runtime_yaml_geodata(
+        &runtime_yaml,
+        existing_sub_port.or(Some(settings.mixed_port)),
+    )
+    .await;
+
     let candidate_path = app_data_dir().join(format!(
         "runtime.candidate.{}.yaml",
         uuid::Uuid::new_v4().simple()
     ));
     atomic_write_bytes(&candidate_path, runtime_yaml.as_bytes())?;
 
-    mihomo::sync_bundled_geodata();
     let reload_res =
         clash_api::reload_config(&addr, &secret, &candidate_path.to_string_lossy()).await;
     if let Err(err) = reload_res {

@@ -785,6 +785,74 @@ async fn resolve_latest_portable_release(
     resolve_portable_via_expanded_assets(clients, current).await
 }
 
+const BUNDLED_GEODATA_NAMES: &[&str] = &[
+    "Country.mmdb",
+    "geosite.dat",
+    "geoip.dat",
+    "geoip.metadb",
+    "ASN.mmdb",
+];
+
+fn extract_geodata_from_zip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let cursor = std::io::Cursor::new(bytes);
+    let Ok(mut archive) = zip::ZipArchive::new(cursor) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for i in 0..archive.len() {
+        let Ok(mut file) = archive.by_index(i) else {
+            continue;
+        };
+        if file.is_dir() {
+            continue;
+        }
+        let Some(entry_name) = Path::new(file.name()).file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(&canonical) = BUNDLED_GEODATA_NAMES
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(entry_name))
+        else {
+            continue;
+        };
+
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() || buf.len() < 64 * 1024 {
+            continue;
+        }
+        let prefix_len = buf.len().min(16);
+        if buf[..prefix_len]
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace())
+            == Some(b'<')
+        {
+            continue;
+        }
+        out.push((canonical.to_string(), buf));
+    }
+    out
+}
+
+fn sync_extracted_geodata(entries: &[(String, Vec<u8>)], exe_dir: &Path) {
+    let data_dir = app_data_dir();
+    let _ = fs::create_dir_all(&data_dir);
+
+    for (name, data) in entries {
+        for dir in [data_dir.as_path(), exe_dir] {
+            let dst = dir.join(name);
+            let need_write = match fs::metadata(&dst) {
+                Ok(meta) => !meta.is_file() || meta.len() < 64 * 1024,
+                Err(_) => true,
+            };
+            if need_write {
+                let _ = atomic_write_bytes(&dst, data);
+            }
+        }
+    }
+}
+
 pub async fn prepare_portable_update(
     proxy_port: Option<u16>,
 ) -> Result<PreparedPortableUpdate, String> {
@@ -804,32 +872,47 @@ pub async fn prepare_portable_update(
         return Err("更新下载地址不属于 ClearLink 官方 Release，已中止升级".to_string());
     }
 
+    let mut routes: Vec<(&reqwest::Client, &str)> = Vec::with_capacity(4);
+    if proxy_port.is_some() && clients.len() >= 2 {
+        routes.push((&clients[0], ""));
+        routes.push((&clients[1], "https://ghfast.top/"));
+        routes.push((&clients[1], "https://gh-proxy.com/"));
+        routes.push((&clients[1], ""));
+    } else if let Some(direct) = clients.last() {
+        routes.push((direct, "https://ghfast.top/"));
+        routes.push((direct, "https://gh-proxy.com/"));
+        routes.push((direct, ""));
+    }
+
     let mut dl_errors = Vec::new();
     let mut verified_exe: Option<Vec<u8>> = None;
+    let mut geodata_entries: Vec<(String, Vec<u8>)> = Vec::new();
 
-    for client in &clients {
-        match client.get(&dl_url).send().await {
+    for (client, prefix) in routes {
+        let req_url = format!("{prefix}{dl_url}");
+        match client.get(&req_url).send().await {
             Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                 Ok(bytes) => {
                     let actual_sha = sha256_hex(&bytes);
                     if !actual_sha.eq_ignore_ascii_case(&expected_sha256) {
                         dl_errors.push(format!(
-                            "SHA-256 校验失败（预期 {expected_sha256}，实际 {actual_sha}）"
+                            "{req_url}: SHA-256 校验失败（预期 {expected_sha256}，实际 {actual_sha}）"
                         ));
                         continue;
                     }
                     match extract_app_exe_from_zip(&bytes) {
                         Ok(exe_bytes) => {
+                            geodata_entries = extract_geodata_from_zip(&bytes);
                             verified_exe = Some(exe_bytes);
                             break;
                         }
-                        Err(e) => dl_errors.push(e),
+                        Err(e) => dl_errors.push(format!("{req_url}: {e}")),
                     }
                 }
-                Err(e) => dl_errors.push(format!("读取下载内容失败: {e}")),
+                Err(e) => dl_errors.push(format!("{req_url}: 读取下载内容失败: {e}")),
             },
-            Ok(resp) => dl_errors.push(format!("下载失败 HTTP {}", resp.status())),
-            Err(e) => dl_errors.push(format!("下载请求异常: {e}")),
+            Ok(resp) => dl_errors.push(format!("{req_url}: 下载失败 HTTP {}", resp.status())),
+            Err(e) => dl_errors.push(format!("{req_url}: 下载请求异常: {e}")),
         }
     }
 
@@ -844,6 +927,9 @@ pub async fn prepare_portable_update(
     let backup_exe = exe_dir.join(format!("{file_name}.bak"));
 
     atomic_write_bytes(&staged_exe, &exe_bytes)?;
+    if !geodata_entries.is_empty() {
+        sync_extracted_geodata(&geodata_entries, exe_dir);
+    }
 
     Ok(PreparedPortableUpdate {
         version,
@@ -1156,6 +1242,50 @@ mod tests {
         assert_eq!(extracted.len(), 1024 * 1024 + 32);
         assert!(extracted.starts_with(b"MZ"));
         assert!(extract_app_exe_from_zip(b"too small").is_err());
+    }
+
+    #[test]
+    fn test_extract_geodata_from_zip() {
+        use std::io::Write;
+
+        let mut buf = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut buf);
+            let mut zip_writer = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+
+            let mut geosite = vec![0x42u8; 70 * 1024];
+            geosite[0..4].copy_from_slice(b"GEOS");
+            zip_writer.start_file("geosite.dat", opts).unwrap();
+            zip_writer.write_all(&geosite).unwrap();
+
+            zip_writer.start_file("nested/Country.mmdb", opts).unwrap();
+            let country = vec![0x55u8; 80 * 1024];
+            zip_writer.write_all(&country).unwrap();
+
+            // Too small should be ignored
+            zip_writer.start_file("geoip.dat", opts).unwrap();
+            zip_writer.write_all(b"tiny").unwrap();
+
+            // HTML error page should be ignored
+            let mut html = b"<html>error</html>".to_vec();
+            html.resize(70 * 1024, b' ');
+            zip_writer.start_file("ASN.mmdb", opts).unwrap();
+            zip_writer.write_all(&html).unwrap();
+
+            // Unrelated file should be ignored
+            zip_writer.start_file("README.txt", opts).unwrap();
+            zip_writer.write_all(&vec![b'a'; 70 * 1024]).unwrap();
+
+            zip_writer.finish().unwrap();
+        }
+
+        let entries = extract_geodata_from_zip(&buf);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "geosite.dat");
+        assert_eq!(entries[0].1.len(), 70 * 1024);
+        assert_eq!(entries[1].0, "Country.mmdb");
+        assert_eq!(entries[1].1.len(), 80 * 1024);
     }
 
     #[test]

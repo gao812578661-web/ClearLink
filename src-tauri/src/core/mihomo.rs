@@ -481,10 +481,10 @@ strict-route: false
     // Provide fast CDN mirror defaults for GeoIP/GeoSite/MMDB/ASN if the profile omits geox-url
     if !map.contains_key(&serde_yaml::Value::String("geox-url".to_string())) {
         let geox_yaml = r#"
-geoip: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
-geosite: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
-mmdb: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
-asn: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb
+geoip: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
+geosite: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
+mmdb: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb
+asn: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb
 "#;
         if let Ok(geox_val) = serde_yaml::from_str::<serde_yaml::Value>(geox_yaml) {
             set_yaml_key(map, "geox-url", geox_val);
@@ -588,15 +588,274 @@ pub fn sync_bundled_geodata() {
     }
 }
 
-pub fn purge_corrupted_geodata() {
-    let data_dir = app_data_dir();
-    for name in ["geoip.metadb", "Country.mmdb", "geoip.dat", "geosite.dat"] {
-        let _ = fs::remove_file(data_dir.join(name));
+pub fn has_valid_geosite_in_dir(dir: &Path) -> bool {
+    fs::metadata(dir.join("geosite.dat"))
+        .map(|m| m.is_file() && m.len() >= 64 * 1024)
+        .unwrap_or(false)
+}
+
+pub fn has_valid_geosite_file() -> bool {
+    has_valid_geosite_in_dir(&app_data_dir())
+}
+
+pub fn yaml_uses_geosite(yaml_str: &str) -> bool {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(yaml_str) else {
+        return false;
+    };
+    let Some(map) = doc.as_mapping() else {
+        return false;
+    };
+
+    if let Some(dns) = map
+        .get(&serde_yaml::Value::String("dns".to_string()))
+        .and_then(|v| v.as_mapping())
+    {
+        if let Some(ff) = dns
+            .get(&serde_yaml::Value::String("fallback-filter".to_string()))
+            .and_then(|v| v.as_mapping())
+        {
+            match ff.get(&serde_yaml::Value::String("geosite".to_string())) {
+                Some(serde_yaml::Value::Sequence(seq)) if !seq.is_empty() => return true,
+                Some(serde_yaml::Value::String(s)) if !s.trim().is_empty() => return true,
+                _ => {}
+            }
+        }
+
+        if let Some(policy) = dns
+            .get(&serde_yaml::Value::String("nameserver-policy".to_string()))
+            .and_then(|v| v.as_mapping())
+        {
+            for k in policy.keys() {
+                if let Some(ks) = k.as_str() {
+                    if ks.to_ascii_lowercase().contains("geosite:") {
+                        return true;
+                    }
+                }
+            }
+        }
     }
+
+    if let Some(rules) = map
+        .get(&serde_yaml::Value::String("rules".to_string()))
+        .and_then(|v| v.as_sequence())
+    {
+        for entry in rules {
+            if let Some(s) = entry.as_str() {
+                if s.trim_start().to_ascii_uppercase().starts_with("GEOSITE,") {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+pub fn strip_missing_geosite_fallback_filter(runtime_yaml: &str) -> Result<(String, bool), String> {
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(runtime_yaml).map_err(|e| format!("解析运行时配置失败: {e}"))?;
+    let Some(map) = doc.as_mapping_mut() else {
+        return Ok((runtime_yaml.to_string(), false));
+    };
+
+    let mut stripped = false;
+    if let Some(dns) = map
+        .get_mut(&serde_yaml::Value::String("dns".to_string()))
+        .and_then(|v| v.as_mapping_mut())
+    {
+        let mut remove_empty_ff = false;
+        if let Some(ff) = dns
+            .get_mut(&serde_yaml::Value::String("fallback-filter".to_string()))
+            .and_then(|v| v.as_mapping_mut())
+        {
+            if ff
+                .remove(&serde_yaml::Value::String("geosite".to_string()))
+                .is_some()
+            {
+                stripped = true;
+                if ff.is_empty() {
+                    remove_empty_ff = true;
+                }
+            }
+        }
+        if remove_empty_ff {
+            dns.remove(&serde_yaml::Value::String("fallback-filter".to_string()));
+        }
+    }
+
+    if !stripped {
+        return Ok((runtime_yaml.to_string(), false));
+    }
+
+    let serialized =
+        serde_yaml::to_string(&doc).map_err(|e| format!("序列化降级运行时配置失败: {e}"))?;
+    Ok((serialized, true))
+}
+
+pub async fn download_geosite_dat(proxy_port: Option<u16>) -> Result<(), String> {
+    let direct_client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent(concat!("ClearLink/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let proxied_client = proxy_port.and_then(|port| {
+        reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+            .ok()
+            .and_then(|proxy| {
+                reqwest::Client::builder()
+                    .proxy(proxy)
+                    .connect_timeout(std::time::Duration::from_secs(5))
+                    .timeout(std::time::Duration::from_secs(15))
+                    .user_agent(concat!("ClearLink/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .ok()
+            })
+    });
+
+    let mut routes: Vec<(&reqwest::Client, &str)> = Vec::with_capacity(5);
+    if let Some(ref pc) = proxied_client {
+        routes.push((
+            pc,
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat",
+        ));
+    }
+    routes.push((
+        &direct_client,
+        "https://ghfast.top/https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat",
+    ));
+    routes.push((
+        &direct_client,
+        "https://gh-proxy.com/https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat",
+    ));
+    routes.push((
+        &direct_client,
+        "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+    ));
+    routes.push((
+        &direct_client,
+        "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+    ));
+
+    let mut errs = Vec::new();
+    for (client, url) in routes {
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) => {
+                    if bytes.len() < 512 * 1024 {
+                        errs.push(format!("{url}: 文件体积过小 ({}B)", bytes.len()));
+                        continue;
+                    }
+                    let prefix_len = bytes.len().min(16);
+                    let trimmed_prefix = bytes[..prefix_len]
+                        .iter()
+                        .copied()
+                        .find(|b| !b.is_ascii_whitespace());
+                    if trimmed_prefix == Some(b'<') {
+                        errs.push(format!("{url}: 返回内容疑似 HTML 错误页"));
+                        continue;
+                    }
+                    let dst = app_data_dir().join("geosite.dat");
+                    atomic_write_bytes(&dst, &bytes)?;
+                    return Ok(());
+                }
+                Err(e) => errs.push(format!("{url}: 读取失败 ({e})")),
+            },
+            Ok(resp) => errs.push(format!("{url}: HTTP {}", resp.status())),
+            Err(e) => errs.push(format!("{url}: {e}")),
+        }
+    }
+
+    Err(format!("下载 geosite.dat 失败：{}", errs.join("; ")))
+}
+
+pub async fn prepare_runtime_yaml_geodata(
+    runtime_yaml: &str,
+    proxy_port: Option<u16>,
+) -> (String, bool) {
+    sync_bundled_geodata();
+
+    if !yaml_uses_geosite(runtime_yaml) || has_valid_geosite_file() {
+        return (runtime_yaml.to_string(), false);
+    }
+
+    if download_geosite_dat(proxy_port).await.is_ok() && has_valid_geosite_file() {
+        return (runtime_yaml.to_string(), false);
+    }
+
+    match strip_missing_geosite_fallback_filter(runtime_yaml) {
+        Ok((degraded, true)) => (degraded, true),
+        _ => (runtime_yaml.to_string(), false),
+    }
+}
+
+pub fn purge_corrupted_geodata_for_error(err: &str) {
+    let low = err.to_ascii_lowercase();
+    let data_dir = app_data_dir();
+
+    let mentions_geosite = low.contains("geosite");
+    let mentions_geoip_dat = low.contains("geoip.dat");
+    let mentions_metadb = low.contains("metadb");
+    let mentions_mmdb = low.contains("mmdb");
+    let mentions_geoip = low.contains("geoip");
+    let mentions_country_mmdb = low.contains("country.mmdb");
+
+    if mentions_geosite && !mentions_mmdb && !mentions_geoip {
+        let _ = fs::remove_file(data_dir.join("geosite.dat"));
+    } else if mentions_geoip_dat && !mentions_mmdb && !mentions_geosite {
+        let _ = fs::remove_file(data_dir.join("geoip.dat"));
+    } else if mentions_metadb {
+        let _ = fs::remove_file(data_dir.join("geoip.metadb"));
+    } else {
+        let _ = fs::remove_file(data_dir.join("geoip.metadb"));
+        let has_bundled_country = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join("Country.mmdb")))
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.is_file() && m.len() >= 64 * 1024)
+            .unwrap_or(false);
+        if has_bundled_country || mentions_country_mmdb {
+            let _ = fs::remove_file(data_dir.join("Country.mmdb"));
+        }
+    }
+
+    for name in ["geoip.metadb", "Country.mmdb", "geoip.dat", "geosite.dat"] {
+        let p = data_dir.join(name);
+        if let Ok(meta) = fs::metadata(&p) {
+            if meta.is_file() && meta.len() < 64 * 1024 {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+
     sync_bundled_geodata();
 }
 
+pub fn is_geodata_download_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    let is_download = low.contains("can't download")
+        || low.contains("cannot download")
+        || low.contains("download");
+    if !is_download {
+        return false;
+    }
+    low.contains("geosite")
+        || low.contains("geoip")
+        || low.contains("mmdb")
+        || low.contains("geodata")
+        || low.contains("read tcp")
+        || low.contains("dial tcp")
+        || low.contains("connectex")
+        || low.contains("timeout")
+        || low.contains("tls")
+}
+
 pub fn is_geodata_error(err: &str) -> bool {
+    if is_geodata_download_error(err) {
+        return false;
+    }
     let low = err.to_ascii_lowercase();
     low.contains("mmdb")
         || low.contains("geoip")
@@ -1680,5 +1939,112 @@ proxies:
             parse_mihomo_asset_from_expanded_html(ok_html, "v1.19.0", &preferred).unwrap();
         assert_eq!(name, "mihomo-windows-amd64-compatible-v1.19.0.zip");
         assert_eq!(sha, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    }
+
+    #[test]
+    fn test_yaml_uses_geosite_detection() {
+        let with_fallback = r#"
+dns:
+  fallback-filter:
+    geoip: true
+    geosite:
+      - gfw
+"#;
+        assert!(yaml_uses_geosite(with_fallback));
+
+        let with_policy = r#"
+dns:
+  nameserver-policy:
+    "geosite:cn,private":
+      - 223.5.5.5
+"#;
+        assert!(yaml_uses_geosite(with_policy));
+
+        let with_rule = r#"
+rules:
+  - GEOSITE,cn,DIRECT
+  - MATCH,PROXY
+"#;
+        assert!(yaml_uses_geosite(with_rule));
+
+        let without_geosite = r#"
+dns:
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+rules:
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY
+"#;
+        assert!(!yaml_uses_geosite(without_geosite));
+    }
+
+    #[test]
+    fn test_strip_missing_geosite_fallback_filter_preserves_other_dns_fields() {
+        let yaml = r#"
+dns:
+  enable: true
+  direct-nameserver:
+    - https://doh.pub/dns-query
+  nameserver-policy:
+    rule-set:cn,microsoft@cn:
+      - https://dns.alidns.com/dns-query
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    geosite:
+      - gfw
+    ipcidr:
+      - 240.0.0.0/4
+    domain:
+      - +.google.com
+proxies:
+  - name: demo
+    type: ss
+    server: 1.1.1.1
+    port: 443
+"#;
+        let (out, stripped) = strip_missing_geosite_fallback_filter(yaml).unwrap();
+        assert!(stripped);
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        let dns = &doc["dns"];
+        assert!(dns["fallback-filter"]["geosite"].is_null());
+        assert_eq!(dns["fallback-filter"]["geoip"].as_bool(), Some(true));
+        assert_eq!(dns["fallback-filter"]["geoip-code"].as_str(), Some("CN"));
+        assert_eq!(
+            dns["fallback-filter"]["ipcidr"][0].as_str(),
+            Some("240.0.0.0/4")
+        );
+        assert_eq!(
+            dns["fallback-filter"]["domain"][0].as_str(),
+            Some("+.google.com")
+        );
+        assert_eq!(
+            dns["direct-nameserver"][0].as_str(),
+            Some("https://doh.pub/dns-query")
+        );
+        assert_eq!(
+            dns["nameserver-policy"]["rule-set:cn,microsoft@cn"][0].as_str(),
+            Some("https://dns.alidns.com/dns-query")
+        );
+
+        let (out2, stripped2) = strip_missing_geosite_fallback_filter(&out).unwrap();
+        assert!(!stripped2);
+        assert_eq!(out2, out);
+    }
+
+    #[test]
+    fn test_is_geodata_error_distinguishes_download_failure_from_corruption() {
+        let dl_err = r#"mihomo 内核异常退出 (exit code: 1): level=fatal msg="Parse config error: DNS FallbackGeosite[0] format error: can't download GeoSite.dat: Get \"https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat\": read tcp 192.168.1.2:55555->1.2.3.4:443: wsarecv""#;
+        assert!(is_geodata_download_error(dl_err));
+        assert!(!is_geodata_error(dl_err));
+
+        let corrupt_err = "failed to open mmdb: unexpected EOF";
+        assert!(!is_geodata_download_error(corrupt_err));
+        assert!(is_geodata_error(corrupt_err));
+
+        let corrupt_geosite = "invalid geosite.dat format: corrupt header";
+        assert!(!is_geodata_download_error(corrupt_geosite));
+        assert!(is_geodata_error(corrupt_geosite));
     }
 }
